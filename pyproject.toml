@@ -6,12 +6,12 @@ requires = ["setuptools>=42", "wheel", "setuptools_scm[tomli]>=6.3"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "foo"
+name = "aero-realtime"
 version = "0.1.0"
 authors = [
     { name = "Your Name", email = "youremail@123.com" },
 ]
-description = "A python template"
+description = "Aero realtime"
 readme = "README.md"
 classifiers = [
     "Programming Language :: Python :: 3",
@@ -21,6 +21,12 @@ classifiers = [
 requires-python = ">=3.8"
 license = { text = "MIT" }
 dependencies = [
+    "decord",
+    "librosa",
+    "qwen-vl-utils",
+    "transformers==5.8.1",
+    "vllm==0.19.0",
+    "vllm-omni @ git+https://github.com/kcz358/vllm-omni.git@integrate-aero-realtime",
 ]
 
 [project.optional-dependencies]
@@ -38,11 +44,6 @@ exclude = [
 exclude = [
     "test"
 ]
-
-[project.scripts]
-foo = "foo.__main__:main"
-foo-func1 = "foo.__main__:func1"
-foo-func2 = "foo.__main__:func2"
 
 [project.urls]
 Homepage = "https://xxx.github.io"
