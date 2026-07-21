@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import gc
 import math
 import tempfile
 import time
@@ -101,6 +102,8 @@ async def run(args: argparse.Namespace) -> None:
         kwargs["tensor_parallel_size"] = args.tensor_parallel_size
         kwargs["stage_0_devices"] = args.stage_0_devices or ",".join(map(str, range(args.tensor_parallel_size)))
     omni = AsyncOmni(**kwargs)
+    gc.collect()
+    gc.disable()
     started_at = time.perf_counter()
 
     async def chunks():
@@ -172,7 +175,9 @@ async def run(args: argparse.Namespace) -> None:
                     "output_finished_at_s": finished_at - started_at,
                     "target_tokens": token_counts[interval_index],
                     "actual_tokens": token_counts[interval_index],
-                    "latency_s": finished_at - input_finished_at[interval_index],
+                    "latency_s": finished_at - (started_at + end_s),
+                    "service_latency_s": finished_at - input_finished_at[interval_index],
+                    "input_delay_s": input_finished_at[interval_index] - (started_at + end_s),
                     "status": "ok",
                     "error": None,
                 }
@@ -184,6 +189,7 @@ async def run(args: argparse.Namespace) -> None:
         writer.write({"interval_index": written, "status": "error", "error": str(exc)})
         raise
     finally:
+        gc.enable()
         writer.close()
         await omni.abort(request_id)
 
