@@ -16,6 +16,7 @@ import yaml
 from vllm.engine.protocol import StreamingInput
 from vllm.renderers.inputs.preprocess import parse_model_prompt
 from vllm.sampling_params import RequestOutputKind, SamplingParams
+from vllm.tokenizers import cached_tokenizer_from_config
 from vllm_omni.entrypoints.async_omni import AsyncOmni
 from vllm_omni.model_executor.models.aero_realtime.aero_realtime import AeroRealtimeForConditionalGeneration
 
@@ -32,6 +33,14 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--audio-chunk-ms", type=float, default=80.0)
     parser.add_argument("--instruction-every", type=float, default=10.0)
     parser.add_argument("--instruction", default="Describe what is happening now. ")
+    parser.add_argument(
+        "--system-prompt",
+        default="",
+        help=(
+            "Optional text prepended to the first chunk. Empty by default: Aero's native prompt "
+            "format hardcodes its own system slot, and injecting a streaming instruction silences it."
+        ),
+    )
     parser.add_argument("--video-fps", type=float, default=1.0)
     parser.add_argument("--max-duration", type=float)
     parser.add_argument("--gpu-memory-utilization", type=float, default=0.9)
@@ -79,6 +88,7 @@ async def run(args: argparse.Namespace) -> None:
     last_chunk = [max(i for i, owner in enumerate(chunk_intervals) if owner == interval) for interval in range(interval_count)]
     pending: deque[tuple[int, int]] = deque()
     token_counts = [0] * interval_count
+    token_ids_per_interval: list[list[int]] = [[] for _ in range(interval_count)]
     input_finished_at = [0.0] * interval_count
     next_frame = 0
     frame_times = [frame_time(sample, i) for i in range(len(sample.video))]
@@ -102,6 +112,7 @@ async def run(args: argparse.Namespace) -> None:
         kwargs["tensor_parallel_size"] = args.tensor_parallel_size
         kwargs["stage_0_devices"] = args.stage_0_devices or ",".join(map(str, range(args.tensor_parallel_size)))
     omni = AsyncOmni(**kwargs)
+    tokenizer = cached_tokenizer_from_config(omni.model_config)
     gc.collect()
     gc.disable()
     started_at = time.perf_counter()
@@ -123,6 +134,8 @@ async def run(args: argparse.Namespace) -> None:
                 next_frame += 1
             if args.instruction_every > 0 and math.floor(t0 / args.instruction_every) != math.floor((t0 - args.audio_chunk_ms / 1000) / args.instruction_every):
                 chunk["text"] = args.instruction
+            if sequence == 0 and args.system_prompt:
+                chunk["text"] = args.system_prompt + " " + chunk.get("text", "")
             interval_index = chunk_intervals[sequence]
             pending.append((sequence, interval_index))
             input_finished_at[interval_index] = time.perf_counter()
@@ -162,6 +175,7 @@ async def run(args: argparse.Namespace) -> None:
                 continue
             sequence, interval_index = pending.popleft()
             token_counts[interval_index] += len(token_ids)
+            token_ids_per_interval[interval_index].extend(token_ids)
             if sequence != last_chunk[interval_index]:
                 continue
             finished_at = time.perf_counter()
@@ -175,6 +189,8 @@ async def run(args: argparse.Namespace) -> None:
                     "output_finished_at_s": finished_at - started_at,
                     "target_tokens": token_counts[interval_index],
                     "actual_tokens": token_counts[interval_index],
+                    "text": tokenizer.decode(token_ids_per_interval[interval_index], skip_special_tokens=True),
+                    "token_ids": token_ids_per_interval[interval_index],
                     "latency_s": finished_at - (started_at + end_s),
                     "service_latency_s": finished_at - input_finished_at[interval_index],
                     "input_delay_s": input_finished_at[interval_index] - (started_at + end_s),

@@ -4,7 +4,9 @@ import csv
 import json
 import math
 import platform
+import re
 import statistics
+import subprocess
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -15,6 +17,68 @@ import numpy as np
 from qwen_vl_utils import fetch_video
 
 SAMPLE_RATE = 16000
+
+STREAMING_SYSTEM_PROMPT = (
+    "You are watching a live video stream together with the user. "
+    "The video and its audio reach you continuously, in real time, as they happen. "
+    "You only ever know what has already been streamed to you; you cannot see the future. "
+    "Stay silent by default and speak only at moments that genuinely warrant it: a notable event, "
+    "a meaningful change in the scene, something the user asks, or a brief remark that actually helps. "
+    "When you do speak, keep it short and ground it in what you have just seen and heard."
+)
+
+POLL_PROMPT = "Given the stream so far, should you speak right now? Answer with a single word, Yes or No."
+
+RESPOND_PROMPT = "Speak now. Keep it brief."
+
+_AFFIRMATIVE = re.compile(r"\byes\b", re.IGNORECASE)
+
+
+def looks_affirmative(text: str) -> bool:
+    return bool(_AFFIRMATIVE.search(text or ""))
+
+
+def cut_chunk(
+    video: Path,
+    start_s: float,
+    duration_s: float,
+    destination: Path,
+    fps: float = 1.0,
+    max_side: int = 308,
+) -> Path:
+    """Cut a downsampled silent video chunk plus a matching 16 kHz mono wav for the same span."""
+    seek = ["-ss", f"{start_s:.3f}", "-t", f"{duration_s:.3f}"]
+    scale = f"scale='min({max_side},iw)':'min({max_side},ih)':force_original_aspect_ratio=decrease:force_divisible_by=2"
+    subprocess.run(
+        ["ffmpeg", "-nostdin", "-loglevel", "error", "-y", *seek, "-i", str(video),
+         "-an", "-vf", f"fps={fps},{scale}", "-c:v", "libx264", "-preset", "ultrafast",
+         "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(destination)],
+        check=True, capture_output=True,
+    )
+    if count_frames(destination) == 0:
+        # A tail span shorter than 1/fps drops every frame; keep its first frame instead.
+        subprocess.run(
+            ["ffmpeg", "-nostdin", "-loglevel", "error", "-y", *seek, "-i", str(video),
+             "-an", "-vf", scale, "-frames:v", "1", "-c:v", "libx264", "-preset", "ultrafast",
+             "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(destination)],
+            check=True, capture_output=True,
+        )
+    subprocess.run(
+        ["ffmpeg", "-nostdin", "-loglevel", "error", "-y", *seek, "-i", str(video),
+         "-vn", "-ac", "1", "-ar", str(SAMPLE_RATE), str(destination.with_suffix(".wav"))],
+        check=True, capture_output=True,
+    )
+    return destination
+
+
+def count_frames(video: Path) -> int:
+    output = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "v", "-count_frames",
+         "-show_entries", "stream=nb_read_frames", "-of", "csv=p=0", str(video)],
+        capture_output=True, text=True,
+    )
+    digits = output.stdout.strip().rstrip(",")
+    return int(digits) if digits.isdigit() else 0
 
 
 @dataclass
