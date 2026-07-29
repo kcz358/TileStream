@@ -23,11 +23,11 @@ from vllm_omni.model_executor.models.aero_realtime.aero_realtime import AeroReal
 from aero_realtime.benchmark import SAMPLE_RATE, ResultWriter, base_metadata, load_video, wait_until
 
 
-def parse_args() -> argparse.Namespace:
+def build_parser(*, default_video: Path | None = None, default_output: Path | None = None) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Benchmark Aero Realtime on a real-time video stream")
     parser.add_argument("--model", required=True)
-    parser.add_argument("--video", required=True, type=Path)
-    parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--video", required=default_video is None, default=default_video, type=Path)
+    parser.add_argument("--output", required=default_output is None, default=default_output, type=Path)
     parser.add_argument("--deploy-config", default="vllm_omni/deploy/aero_realtime.yaml")
     parser.add_argument("--interval", type=float, default=1.0)
     parser.add_argument("--audio-chunk-ms", type=float, default=80.0)
@@ -50,7 +50,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--stage-init-timeout", type=int, default=900)
     parser.add_argument("--init-timeout", type=int, default=1200)
-    return parser.parse_args()
+    return parser
+
+
+def parse_args() -> argparse.Namespace:
+    return build_parser().parse_args()
 
 
 def metadata_value(metadata: object, key: str, default: Any = None) -> Any:
