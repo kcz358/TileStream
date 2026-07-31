@@ -1,0 +1,49 @@
+FROM nvidia/cuda:12.9.1-cudnn-devel-ubuntu24.04
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    VENV=/scratch/uv-venv \
+    UV_PYTHON_INSTALL_DIR=/opt/uv-python \
+    PATH=/scratch/uv-venv/bin:/root/.local/bin:$PATH
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        build-essential ca-certificates curl git \
+        ffmpeg libgl1 libglib2.0-0 \
+        ibverbs-providers ibverbs-utils libibverbs1 rdma-core \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN curl -LsSf https://astral.sh/uv/install.sh | sh
+
+RUN uv python install 3.12 \
+    && uv venv "$VENV" --python 3.12 --seed
+
+# vllm 0.19.0 pulls its own torch build; pin the stack it was compiled against.
+RUN uv pip install --python "$VENV/bin/python" \
+        "torch==2.10.0" "torchvision==0.25.0" "torchaudio==2.10.0" \
+        --index-url https://download.pytorch.org/whl/cu129
+
+RUN uv pip install --python "$VENV/bin/python" "vllm==0.19.0"
+
+ARG VLLM_OMNI_REF=integrate-aero-realtime
+RUN git clone -b "$VLLM_OMNI_REF" \
+        https://github.com/kcz358/vllm-omni.git \
+        /scratch/vllm-omni \
+    && uv pip install --python "$VENV/bin/python" -e /scratch/vllm-omni
+
+ARG LMMS_EVAL_REF=feat/aero-realtime-eval
+RUN git clone -b "$LMMS_EVAL_REF" \
+        https://github.com/kcz358/lmms-eval.git \
+        /scratch/lmms-eval \
+    && uv pip install --python "$VENV/bin/python" -e /scratch/lmms-eval
+
+# vllm-omni's Aero path requires the transformers 5.8 API, newer than vllm's pin.
+RUN uv pip install --python "$VENV/bin/python" \
+        "transformers==5.8.1" \
+        decord librosa "qwen-vl-utils==0.0.14"
+
+# opencv 4.13 bundles a FIPS-enabled OpenSSL 1.1.1k that aborts on FIPS-enabled hosts.
+RUN uv pip install --python "$VENV/bin/python" --force-reinstall --no-deps "opencv-python==4.12.0.88"
+
+COPY . /scratch/aero-realtime
+RUN uv pip install --python "$VENV/bin/python" --no-deps -e /scratch/aero-realtime
+
+WORKDIR /scratch/aero-realtime

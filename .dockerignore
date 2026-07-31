@@ -1,0 +1,11 @@
+.git/
+.venv/
+.venv_joyai/
+.vscode/
+logs/
+results/
+temp/
+**/__pycache__/
+*.egg-info/
+docker/wheels/*
+!docker/wheels/*.whl
