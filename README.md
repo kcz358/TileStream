@@ -28,8 +28,46 @@ silence token, jointly modeling when and what to generate.
 
 ## Examples
 
-- `examples/offline/demo.py`: run the bundled video through the streaming engine.
-- `examples/online/`: persistent WebSocket server and chunkwise video client.
+### Offline video demo
+
+Run the bundled 60-second video through the realtime engine. The script feeds
+80-ms audio chunks and 1-fps video frames in timestamp order and writes the
+per-interval outputs to `results/offline_demo.jsonl`.
+
+```bash
+python examples/offline/demo.py \
+  --model kcz358/aero-realtime-4B \
+  --deploy-config /path/to/vllm-omni/vllm_omni/deploy/aero_realtime.yaml
+```
+
+Pass `--video /path/to/video.mp4` to use another video. Add
+`--tensor-parallel-size N` when the model should span multiple GPUs.
+
+### Online WebSocket demo
+
+Start the online server in the first terminal. It keeps one Aero generation
+session alive and accepts chunkwise audio/video input over WebSocket.
+
+```bash
+python examples/online/server.py \
+  --model kcz358/aero-realtime-4B \
+  --deploy-config /path/to/vllm-omni/vllm_omni/deploy/aero_realtime.yaml \
+  --port 8090
+```
+
+In a second terminal, stream the bundled video at its original wall-clock rate:
+
+```bash
+python examples/online/client.py --video assets/demo.mp4
+```
+
+Use `--url ws://HOST:8090/v1/aero/realtime` when the server runs remotely.
+For B200 inference, add `--mm-encoder-attn-backend TRITON_ATTN` to the server
+command.
+
+Interactive 4B outputs, including seekable video, chunked audio waveforms, and
+per-slot silence/lexical predictions, are available on the
+[project website](https://kcz358.github.io/aero-realtime/).
 
 ## Training
 
