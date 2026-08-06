@@ -1,0 +1,126 @@
+trainer_type: fsdp2_trainer
+config_yaml: null
+extra_kwargs: {}
+dataset_config:
+  dataset_type: aero_realtime_iterable
+  dataset_format: yaml
+  dataset_path: null
+  processor_config:
+    processor_name: ${oc.env:AERO_WORKSPACE}/pretrained_models/aero_realtime_qwen3_vl_4b_q2a_q3o_init
+    processor_type: aero_realtime
+    extra_kwargs:
+      video_max_pixels: 360448
+      video_min_pixels: 28800
+      image_max_pixels: 360448
+      image_min_pixels: 28800
+      rt_pad_label_mask_ratio: 0.95
+  datasets:
+    - path: ${oc.env:AERO_WORKSPACE}/data/LLaVA-Video-178K/lmms_engine_parquet/llava_video_realtime_103968.parquet
+      data_folder: ${oc.env:AERO_WORKSPACE}/data/LLaVA-Video-178K
+      data_type: parquet
+    - path: ${oc.env:AERO_WORKSPACE}/data/LLaVA-Video-178K/lmms_engine_parquet/llava_video_qa_shard0_200000_samples.parquet
+      data_folder: ${oc.env:AERO_WORKSPACE}/data/LLaVA-Video-178K
+      data_type: parquet
+    - path: ${oc.env:AERO_WORKSPACE}/data/Livecc_sft/lmms_engine_parquet/livecc_realtime_525832_samples.parquet
+      data_folder: ${oc.env:AERO_WORKSPACE}/data/Livecc_sft
+      data_type: parquet
+    - path: ${oc.env:AERO_WORKSPACE}/data/EgoIT-99K/lmms_engine_parquet/egoit_realtime_single_52487_samples.parquet
+      data_folder: ${oc.env:AERO_WORKSPACE}/data/EgoIT-99K
+      data_type: parquet
+    - path: ${oc.env:AERO_WORKSPACE}/data/EgoIT-99K/lmms_engine_parquet/egoit_realtime_chunked_12612_samples.parquet
+      data_folder: ${oc.env:AERO_WORKSPACE}/data/EgoIT-99K
+      data_type: parquet
+    - path: ${oc.env:AERO_WORKSPACE}/data/LLaVA-Video-178K/lmms_engine_parquet/llava_video_qa_shard1_597773_samples.parquet
+      data_folder: ${oc.env:AERO_WORKSPACE}/data/LLaVA-Video-178K
+      data_type: parquet
+    - path: ${oc.env:AERO_WORKSPACE}/data/LLaVA-Video-178K/lmms_engine_parquet/llava_video_qa_shard2_597774_samples.parquet
+      data_folder: ${oc.env:AERO_WORKSPACE}/data/LLaVA-Video-178K
+      data_type: parquet
+  shuffle: true
+  eval_dataset_path: null
+  object_storage: none
+  bucket_name: null
+  packing: true
+  packing_strategy: balanced
+  packing_length: 65536
+  filter_overlong: true
+  filter_overlong_workers: 8
+  max_length: null
+  video_sampling_strategy: fps
+  video_max_pixels: 360448
+  video_max_frames: 64
+  frame_num: 32
+  fps: 1
+  video_backend: qwen_vl_utils
+  extra_kwargs:
+    packing_kwargs:
+      num_buckets: 10
+trainer_args:
+  output_dir: ${oc.env:AERO_WORKSPACE}/output/aero_realtime_qwen3vl_4b_stage1_lr5e_5_constant_4000steps
+  do_train: true
+  do_eval: false
+  do_predict: false
+  eval_strategy: 'no'
+  prediction_loss_only: false
+  per_device_train_batch_size: 1
+  per_device_eval_batch_size: 1
+  gradient_accumulation_steps: 1
+  eval_accumulation_steps: null
+  eval_delay: 0
+  torch_empty_cache_steps: null
+  learning_rate: 5.0e-05
+  weight_decay: 0.0
+  adam_beta1: 0.9
+  adam_beta2: 0.999
+  adam_epsilon: 1.0e-08
+  max_grad_norm: 1.0
+  num_train_epochs: 1
+  max_steps: 4000
+  lr_scheduler_type: constant
+  lr_scheduler_kwargs: {}
+  warmup_ratio: 0.05
+  warmup_steps: 0
+  logging_strategy: steps
+  logging_steps: 1
+  save_strategy: steps
+  save_steps: 100
+  save_total_limit: 2
+  seed: 42
+  bf16: true
+  tf32: true
+  dataloader_drop_last: true
+  dataloader_num_workers: 4
+  dataloader_prefetch_factor: 2
+  run_name: aero_realtime_qwen3vl_4b_stage1_lr5e_5_constant_4000steps
+  remove_unused_columns: false
+  fsdp_config:
+    transformer_layer_cls_to_wrap:
+      - Qwen3VLTextDecoderLayer
+    reshard_after_forward: false
+    min_num_params: 0
+    xla: false
+    xla_fsdp_v2: false
+    xla_fsdp_grad_ckpt: false
+  optim: adamw_torch_fused
+  report_to: wandb
+  gradient_checkpointing: true
+  use_liger_kernel: true
+  use_rmpad: true
+  fsdp2: true
+  sp_ulysses_degree: 4
+  ep_degree: 1
+  reduce_dtype: bfloat16
+  output_dtype: bfloat16
+model_config:
+  extra_kwargs: {}
+  load_from_pretrained_path: ${oc.env:AERO_WORKSPACE}/pretrained_models/aero_realtime_qwen3_vl_4b_q2a_q3o_init
+  load_from_config: null
+  attn_implementation: flash_attention_2
+  model_type: aero_realtime
+  torch_dtype: bfloat16
+  overwrite_config: null
+  monkey_patch_kwargs:
+    patch_type:
+      - liger
+      - rmpad
+      - vit_frame_parallel

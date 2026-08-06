@@ -1,0 +1,60 @@
+# Aero Realtime
+
+[![Model](https://img.shields.io/badge/%F0%9F%A4%97%20Model-aero--realtime--4B-yellow)](https://huggingface.co/kcz358/aero-realtime-4B)
+[![Dataset](https://img.shields.io/badge/%F0%9F%A4%97%20Dataset-aero--realtime--data-blue)](https://huggingface.co/datasets/kcz358/aero-realtime-data)
+
+Aero Realtime is a native proactive audio-video language model whose input and
+output share one aligned autoregressive stream. The released 4B checkpoint is
+available at [kcz358/aero-realtime-4B](https://huggingface.co/kcz358/aero-realtime-4B).
+
+## Realtime Interaction
+
+![Comparison of realtime multimodal architectures](assets/readme/realtime_compare.png)
+
+Turn-based models separate input prefill from output decoding. Micro-turn
+systems shorten that boundary but repeatedly restart interaction. Aero Realtime
+instead advances audio, video, silence, and lexical output on one causal clock.
+
+## Model Architecture
+
+![Aero Realtime model architecture](assets/readme/model_architecture.png)
+
+Each approximately 80 ms audio slot is fused with the preceding output token.
+The language-model head predicts either the next lexical token or the learned
+silence token, jointly modeling when and what to generate.
+
+## Examples
+
+- `examples/offline/demo.py`: run the bundled video through the streaming engine.
+- `examples/online/`: persistent WebSocket server and chunkwise video client.
+
+## Training
+
+Training uses the main branch of
+[LMMs-Engine](https://github.com/EvolvingLMMs-Lab/lmms-engine).
+The two-stage 4B configs and launcher are under `scripts/train/`.
+
+```bash
+export AERO_WORKSPACE=/path/to/aero-workspace
+bash scripts/train/launch.sh stage1
+export AERO_STAGE1_MODEL=/path/to/merged-stage1
+bash scripts/train/launch.sh stage2
+```
+
+The workspace must contain the dataset and initialization paths referenced by
+the YAML files. The launcher only starts training; environment and data setup
+remain external.
+
+## Evaluation
+
+Evaluation uses the main branch of
+[LMMs-Eval](https://github.com/EvolvingLMMs-Lab/lmms-eval) and the shard runner
+under `scripts/eval/`.
+
+```bash
+export AERO_MODEL_PATH=kcz358/aero-realtime-4B
+export AERO_OUTPUT_DIR=$PWD/results/ovobench
+bash scripts/eval/launch.sh
+```
+
+See `scripts/eval/README.md` for sharding and hardware overrides.
