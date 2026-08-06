@@ -7,7 +7,7 @@ text instruction. Generated token IDs are fed back into the next slot.
 ## Start the server
 
 ```bash
-python scripts/online_demo/server.py \
+python examples/online/server.py \
   --model /path/to/aero-checkpoint \
   --deploy-config /path/to/vllm_omni/deploy/aero_realtime.yaml \
   --port 8090
@@ -19,7 +19,7 @@ inference, add `--tensor-parallel-size N`.
 ## Stream a video
 
 ```bash
-python scripts/online_demo/client.py --video /path/to/video.mp4
+python examples/online/client.py --video assets/demo.mp4
 ```
 
 ## Protocol
