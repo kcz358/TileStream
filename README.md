@@ -1,7 +1,9 @@
 # Aero Realtime
 
-[![Model](https://img.shields.io/badge/%F0%9F%A4%97%20Model-aero--realtime--4B-yellow)](https://huggingface.co/kcz358/aero-realtime-4B)
-[![Dataset](https://img.shields.io/badge/%F0%9F%A4%97%20Dataset-aero--realtime--data-blue)](https://huggingface.co/datasets/kcz358/aero-realtime-data)
+<p align="center">
+  <a href="https://huggingface.co/kcz358/aero-realtime-4B"><img src="https://img.shields.io/badge/%F0%9F%A4%97%20Model-aero--realtime--4B-yellow" alt="Model"></a>
+  <a href="https://huggingface.co/datasets/kcz358/aero-realtime-data"><img src="https://img.shields.io/badge/%F0%9F%A4%97%20Dataset-aero--realtime--data-blue" alt="Dataset"></a>
+</p>
 
 Aero Realtime is a native proactive audio-video language model whose input and
 output share one aligned autoregressive stream. The released 4B checkpoint is
