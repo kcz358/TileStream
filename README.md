@@ -27,6 +27,31 @@ Each approximately 80 ms audio slot is fused with the preceding output token.
 The language-model head predicts either the next lexical token or the learned
 silence token, jointly modeling when and what to generate.
 
+## Docker Images
+
+Public Docker images are available for inference/evaluation and training:
+
+```bash
+docker pull kcz358/aero-realtime:inference
+docker pull kcz358/lmms-engine:aero-realtime
+```
+
+Run the bundled offline demo with the inference image:
+
+```bash
+docker run --rm --gpus all --ipc=host \
+  -v /path/to/checkpoints:/checkpoints:ro \
+  -v "$PWD/results:/scratch/aero-realtime/results" \
+  kcz358/aero-realtime:inference \
+  python examples/offline/demo.py \
+    --model /checkpoints/aero-realtime-4B \
+    --deploy-config /scratch/vllm-omni/vllm_omni/deploy/aero_realtime.yaml
+```
+
+The training image contains the `aero-realtime` branch of LMMs-Engine under
+`/scratch/lmms-engine`. Docker build definitions are available in
+`docker/Dockerfile.inference` and `docker/Dockerfile.train`.
+
 ## Examples
 
 ### Offline video demo
