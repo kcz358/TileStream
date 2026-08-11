@@ -125,3 +125,18 @@ bash scripts/eval/launch.sh
 ```
 
 See `scripts/eval/README.md` for sharding and hardware overrides.
+
+## Citation
+
+If you find this work useful, please cite:
+
+```bibtex
+@misc{zhang2026aerorealtimefullyaligned,
+      title={Aero Realtime: Fully Aligned Input-Output Streams for Low-Latency Streaming Multimodal Generation}, 
+      author={Kaichen Zhang and Wei Huang and Keming Wu and Bo Li and Xiaojuan Qi},
+      year={2026},
+      eprint={2608.08469},
+      archivePrefix={arXiv},
+      primaryClass={cs.AI},
+      url={https://arxiv.org/abs/2608.08469}
+}
