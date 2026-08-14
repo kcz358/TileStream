@@ -2,7 +2,7 @@
 
 <p align="center">
   <a href="https://kcz358.github.io/aero-realtime/"><img src="https://img.shields.io/badge/%E2%96%B6%20Project-Website-00a99d" alt="Project Website"></a>
-  <a href="https://huggingface.co/spaces/hugging-apps/aero-realtime-demo"><img src="https://img.shields.io/badge/%F0%9F%9A%80%20Demo-HF%20Space-9d4edd" alt="Demo"></a>
+  <a href="https://huggingface.co/spaces/kcz358/aero-realtime-demo"><img src="https://img.shields.io/badge/%F0%9F%9A%80%20Demo-HF%20Space-9d4edd" alt="Demo"></a>
   <a href="https://huggingface.co/kcz358/aero-realtime-4B"><img src="https://img.shields.io/badge/%F0%9F%A4%97%20Model-aero--realtime--4B-yellow" alt="Model"></a>
   <a href="https://huggingface.co/datasets/kcz358/aero-realtime-data"><img src="https://img.shields.io/badge/%F0%9F%A4%97%20Dataset-aero--realtime--data-blue" alt="Dataset"></a>
   <a href="https://github.com/kcz358/aero-realtime"><img src="https://img.shields.io/badge/%3C%2F%3E%20Code-GitHub-181717?logo=github" alt="Code"></a>
@@ -95,7 +95,7 @@ command.
 Interactive 4B outputs, including seekable video, chunked audio waveforms, and
 per-slot silence/lexical predictions, are available on the
 [project website](https://kcz358.github.io/aero-realtime/). You can also try the
-model directly in this [HF Space demo](https://huggingface.co/spaces/hugging-apps/aero-realtime-demo).
+model directly in this [HF Space demo](https://huggingface.co/spaces/kcz358/aero-realtime-demo).
 
 ## Training
 
