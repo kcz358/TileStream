@@ -80,7 +80,7 @@ def frame_metadata(sample: Any, index: int) -> dict[str, Any]:
     }
 
 
-async def run(args: argparse.Namespace) -> None:
+async def run(args: argparse.Namespace, on_tokens=None) -> None:
     sample = load_video(args.video, args.video_fps, args.max_duration)
     chunk_samples = max(1, round(SAMPLE_RATE * args.audio_chunk_ms / 1000))
     chunk_count = math.ceil(len(sample.audio) / chunk_samples)
@@ -175,6 +175,8 @@ async def run(args: argparse.Namespace) -> None:
             if not token_ids:
                 continue
             feedback.put_nowait(token_ids)
+            if on_tokens is not None:
+                on_tokens(token_ids, tokenizer, omni.model_config)
             if not pending:
                 continue
             sequence, interval_index = pending.popleft()

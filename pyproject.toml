@@ -30,6 +30,11 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+# Needed only for the streaming Qwen3-TTS side of the online demo. The fork adds
+# partial-text -> partial-audio streaming (see examples/online/tts_server.py).
+streaming-tts = [
+    "qwen-tts @ git+https://github.com/kcz358/Qwen3-TTS-streaming.git@main",
+]
 opt = [
 ]
 

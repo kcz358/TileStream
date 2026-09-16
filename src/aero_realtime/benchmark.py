@@ -99,8 +99,29 @@ class Interval:
     video: np.ndarray
 
 
+def probe_duration(video: Path) -> float:
+    output = subprocess.run(
+        ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", str(video)],
+        capture_output=True, text=True,
+    )
+    digits = output.stdout.strip()
+    return float(digits) if digits else 0.0
+
+
+def load_audio(path: Path, max_duration_s: float | None = None) -> np.ndarray:
+    try:
+        audio, _ = librosa.load(path, sr=SAMPLE_RATE, mono=True, duration=max_duration_s)
+        return audio.astype(np.float32)
+    except Exception:
+        # Videos without an audio track fall back to silence.
+        duration_s = probe_duration(path)
+        if max_duration_s is not None:
+            duration_s = min(duration_s, max_duration_s)
+        return np.zeros(max(0, round(duration_s * SAMPLE_RATE)), dtype=np.float32)
+
+
 def load_video(path: Path, fps: float = 1.0, max_duration_s: float | None = None) -> VideoSample:
-    audio, _ = librosa.load(path, sr=SAMPLE_RATE, mono=True, duration=max_duration_s)
+    audio = load_audio(path, max_duration_s)
     duration_s = len(audio) / SAMPLE_RATE
     max_frames = max(1, math.ceil(duration_s * fps) + 1)
     video_inputs, sample_fps = fetch_video(

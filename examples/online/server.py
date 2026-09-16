@@ -47,7 +47,7 @@ def parse_args() -> argparse.Namespace:
 
 
 class AeroWebSocketSession:
-    def __init__(self, omni: AsyncOmni, websocket: WebSocket, seed: int) -> None:
+    def __init__(self, omni: AsyncOmni, websocket: WebSocket, seed: int, args: argparse.Namespace) -> None:
         self.omni = omni
         self.websocket = websocket
         self.seed = seed
@@ -55,6 +55,7 @@ class AeroWebSocketSession:
         self.chunks: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue(maxsize=64)
         self.feedback: asyncio.Queue[list[int]] = asyncio.Queue()
         self.tokenizer = cached_tokenizer_from_config(omni.model_config)
+        self.silence_token_id = omni.model_config.hf_config.rt_pad_token_index
         self.received_done = False
 
     @staticmethod
@@ -248,10 +249,11 @@ def create_app(args: argparse.Namespace) -> FastAPI:
                 "type": "session.created",
                 "audio_format": "pcm16",
                 "sample_rate_hz": SAMPLE_RATE,
+                "silence_token_id": app.state.omni.model_config.hf_config.rt_pad_token_index,
             }
         )
         async with app.state.sessions:
-            await AeroWebSocketSession(app.state.omni, websocket, args.seed).run()
+            await AeroWebSocketSession(app.state.omni, websocket, args.seed, args).run()
 
     return app
 

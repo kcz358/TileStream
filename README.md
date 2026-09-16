@@ -97,6 +97,32 @@ per-slot silence/lexical predictions, are available on the
 [project website](https://kcz358.github.io/aero-realtime/). You can also try the
 model directly in this [HF Space demo](https://huggingface.co/spaces/kcz358/aero-realtime-demo).
 
+#### Streaming text-to-speech (optional)
+
+The online demo can forward each generated Aero text token to a streaming
+Qwen3-TTS service so that audio is synthesized as the text arrives (partial
+text -> partial audio). This needs an extra package that is **not** installed by
+default, because it lives in a separate fork and pulls in its own dependencies:
+
+```bash
+pip install "aero-realtime[streaming-tts]"
+```
+
+This installs `qwen-tts` from
+[kcz358/Qwen3-TTS-streaming](https://github.com/kcz358/Qwen3-TTS-streaming),
+which adds the `create_text_token_stream()` session used by
+`examples/online/tts_server.py` (each new codec frame is emitted as soon as it is
+produced). Start it in its own environment:
+
+```bash
+python examples/online/tts_server.py \
+  --model /path/to/Qwen3-TTS-12Hz-0.6B-CustomVoice \
+  --device cuda:1 --port 8091 --emit-every-frames 1
+```
+
+and pass `--tts-url ws://HOST:8091/v1/tts/stream` to `examples/online/client.py`.
+See `examples/online/README.md` for the protocol and the TTS lag/RTF benchmark.
+
 ## Training
 
 Training uses the main branch of
