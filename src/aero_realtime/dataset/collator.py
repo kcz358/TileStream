@@ -67,7 +67,9 @@ class AeroRealtimeCodecCollator:
 
         pixel_values_videos = torch.cat([s["pixel_values_videos"] for s in samples], dim=0)
         video_patch_positions = torch.cat([s["video_patch_positions"] for s in samples], dim=0)
-        input_features = torch.cat([s["input_features"] for s in samples], dim=0)
+        # Audio features are per-sample [mel, chunk]; stack back to [B, mel, chunk]
+        # (the shard stores them without the batch dimension).
+        input_features = torch.stack([s["input_features"] for s in samples], dim=0)
 
         return {
             "input_ids": input_ids,
@@ -77,8 +79,16 @@ class AeroRealtimeCodecCollator:
             "position_ids": position_ids,
             "pixel_values_videos": pixel_values_videos,
             "video_patch_positions": video_patch_positions,
-            "video_frame_patch_counts": [s["video_frame_patch_counts"] for s in samples],
-            "video_source_grid_hw": [s["video_source_grid_hw"] for s in samples],
+            # The model takes one flat frame-count vector and one flat grid
+            # matrix for the whole batch's video; concatenate across samples.
+            "video_frame_patch_counts": torch.cat(
+                [s["video_frame_patch_counts"].reshape(-1).to(torch.long) for s in samples], dim=0
+            ),
+            "video_source_grid_hw": torch.cat(
+                [s["video_source_grid_hw"].reshape(-1, 2).to(torch.long) for s in samples], dim=0
+            ),
             "input_features": input_features,
-            "audio_attention_mask": torch.cat([s["audio_attention_mask"] for s in samples], dim=0),
+            "audio_attention_mask": torch.stack(
+                [s["audio_attention_mask"].reshape(-1) for s in samples], dim=0
+            ),
         }

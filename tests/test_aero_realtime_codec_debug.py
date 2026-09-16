@@ -149,6 +149,13 @@ def test_one_training_step_on_prepared_batch():
         CHECKPOINT_DIR, torch_dtype=torch.bfloat16, device_map="cuda:0"
     )
     model.train()
+    if hasattr(model, "gradient_checkpointing_enable"):
+        model.gradient_checkpointing_enable()
+    # bf16 keeps activations small; enable TF32 for the matmuls.
+    torch.backends.cuda.matmul.allow_tf32 = True
+    # The audio feature extractor emits float32; real training runs under bf16
+    # autocast.  Cast the mel input to the model dtype for this direct call.
+    batch["input_features"] = batch["input_features"].to(torch.bfloat16)
     out = model(
         input_ids=batch["input_ids"].cuda(),
         text_stream_ids=batch["text_stream_ids"].cuda(),

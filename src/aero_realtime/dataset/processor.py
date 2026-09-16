@@ -221,10 +221,17 @@ class AeroRealtimeCodecDataProcessor(AeroRealtimeDataProcessor):
         head = input_ids[:anchor_pos]
         tail = input_ids[anchor_pos + 1 :]
 
-        # ---- 2. Audio slot timeline (fixed by the cached mel length) ----
-        total_audio_slots = int(audio_attention_mask.reshape(-1).numel())
-        audio_rate = float(getattr(self.processor, "audio_length_per_tok", 8))
-        audio_slot_times = [i * audio_rate * 0.08 for i in range(total_audio_slots)]
+        # ---- 2. Audio slot timeline ----
+        # The cached mask is at the post-conv2 encoder length; the LM consumes
+        # one audio token per ``audio_length_per_tok`` encoder frames, matching
+        # the audio tower's downsample factor.
+        enc_len = int(audio_attention_mask.reshape(-1).numel())
+        audio_enc_per_tok = int(getattr(self.processor, "audio_length_per_tok", 8))
+        total_audio_slots = enc_len // audio_enc_per_tok
+        # Each audio token spans ``audio_enc_per_tok`` encoder frames; the
+        # encoder hop is 4 mel frames at 10ms, so one token is ~0.32s.
+        audio_token_seconds = audio_enc_per_tok * 4 * 0.01
+        audio_slot_times = [i * audio_token_seconds for i in range(total_audio_slots)]
 
         # ---- 3. Interleave V(t_f) and A[t_f, t_{f+1}) ----
         expanded: List[int] = list(head)
@@ -275,7 +282,7 @@ class AeroRealtimeCodecDataProcessor(AeroRealtimeDataProcessor):
 
         if realtime_segments and audio_positions:
             n_slots = len(audio_positions)
-            slot_times = [i * audio_rate * 0.08 for i in range(n_slots)]
+            slot_times = [i * audio_token_seconds for i in range(n_slots)]
             occupied: set = set()
             for seg in sorted(realtime_segments, key=lambda x: float(x["time"])):
                 start_idx = next((i for i, at in enumerate(slot_times) if at >= float(seg["time"])), None)

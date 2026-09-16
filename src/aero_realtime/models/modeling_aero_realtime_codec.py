@@ -56,6 +56,13 @@ class AeroRealtimeCodecForConditionalGeneration(AeroRealtimeForConditionalGenera
         )
         return out.merged
 
+    @property
+    def audio_tower_dtype(self) -> torch.dtype:
+        try:
+            return next(self.audio_tower.parameters()).dtype
+        except StopIteration:
+            return torch.float32
+
     # ------------------------------------------------------------------
     # Forward
     # ------------------------------------------------------------------
@@ -129,10 +136,13 @@ class AeroRealtimeCodecForConditionalGeneration(AeroRealtimeForConditionalGenera
                 video_source_grid_hw,
             )
 
-        # 4. Audio features (unchanged).
+        # 4. Audio features (unchanged), except we cast the mel input to the
+        # model dtype: the feature extractor always emits float32 while the
+        # audio tower conv weights are bf16 under training autocast.
         audio_features = None
         audio_features_flat = None
         if input_features is not None:
+            input_features = input_features.to(self.audio_tower_dtype)
             audio_features, audio_output_lengths = self.get_audio_features(
                 input_features, audio_attention_mask=audio_attention_mask
             )

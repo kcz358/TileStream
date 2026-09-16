@@ -2,12 +2,12 @@
 set -euo pipefail
 
 STAGE="${1:-}"
-NGPUS="${NGPUS:-8}"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 case "${STAGE}" in
     stage1|stage2)
+        NGPUS="${NGPUS:-8}"
         : "${AERO_WORKSPACE:?Set AERO_WORKSPACE to the directory containing data/, pretrained_models/, and output/}"
         if [[ "${STAGE}" == "stage2" ]]; then
             : "${AERO_STAGE1_MODEL:?Set AERO_STAGE1_MODEL to the merged Stage 1 checkpoint}"

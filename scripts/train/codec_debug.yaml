@@ -8,10 +8,10 @@ config_yaml: null
 extra_kwargs: {}
 dataset_config:
   dataset_type: aero_realtime_codec_iterable
-  dataset_format: parquet
-  dataset_path: ${oc.env:AERO_CODEC_WORKSPACE}/data/aero_realtime_codec_debug
+  dataset_format: arrow
+  dataset_path: /sn-post/kckczhang/data/aero_realtime_codec_debug
   processor_config:
-    processor_name: ${oc.env:AERO_CODEC_WORKSPACE}/checkpoints/aero-realtime-codec-8B-init
+    processor_name: /sn-post/kckczhang/checkpoints/aero-realtime-codec-8B-init
     processor_type: aero_realtime_codec
     extra_kwargs:
       rt_pad_label_mask_ratio: 0.95
@@ -29,7 +29,7 @@ dataset_config:
   filter_overlong_workers: 1
   max_length: null
 trainer_args:
-  output_dir: ${oc.env:AERO_CODEC_WORKSPACE}/output/aero_realtime_codec_debug
+  output_dir: /sn-post/kckczhang/output/aero_realtime_codec_debug
   do_train: true
   do_eval: false
   do_predict: false
@@ -82,7 +82,7 @@ trainer_args:
   output_dtype: bfloat16
 model_config:
   extra_kwargs: {}
-  load_from_pretrained_path: ${oc.env:AERO_CODEC_WORKSPACE}/checkpoints/aero-realtime-codec-8B-init
+  load_from_pretrained_path: /sn-post/kckczhang/checkpoints/aero-realtime-codec-8B-init
   load_from_config: null
   attn_implementation: flash_attention_2
   model_type: aero_realtime_codec
