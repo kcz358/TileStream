@@ -9,7 +9,7 @@ build-backend = "setuptools.build_meta"
 name = "aero-realtime"
 version = "0.1.0"
 authors = [
-    { name = "Your Name", email = "youremail@123.com" },
+    { name = "kcz358", email = "kaichenzhang358@outlook.com" },
 ]
 description = "Aero realtime"
 readme = "README.md"
@@ -51,5 +51,5 @@ exclude = [
 ]
 
 [project.urls]
-Homepage = "https://xxx.github.io"
-Repository = "https://github.com/xxx/yyy"
+Homepage = "https://kcz358.github.io/aero-realtime/"
+Repository = "https://github.com/kcz358/aero-realtime"
