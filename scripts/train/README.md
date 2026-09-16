@@ -32,3 +32,41 @@ bash scripts/train/launch.sh stage2
 ```
 
 Set `NGPUS` to override the default of 8.
+
+## Aero Realtime Codec (debug)
+
+The codec pipeline replaces dense video frames with codec-selected sparse
+patches restored to their original frame and spatial coordinates.
+
+### 1. Preprocess the debug data
+
+Runs codec-video-prep (its own environment, `numpy<2`) and then caches sparse
+patches + audio features.  LLaVA-only fixed subset, videos de-duplicated:
+
+```bash
+.venv/bin/python scripts/data/preprocess_codec.py --config scripts/data/codec_debug.yaml
+```
+
+Artifacts land in `/sn-post/kckczhang/data/aero_realtime_codec_debug`
+(`manifest.parquet`, `metadata.json`, `failures.jsonl`, `shards/`).  These are
+generated data and stay **outside git**.
+
+### 2. Prepare the initialized 8B checkpoint
+
+```bash
+.venv/bin/python scripts/models/prepare_aero_realtime_codec.py \
+  --vision_model /sn-post/kckczhang/checkpoints/Qwen3-VL-8B-Instruct \
+  --qwen2_audio_model /sn-post/kckczhang/checkpoints/Qwen2-Audio-7B-Instruct \
+  --qwen3_omni_model /sn-post/kckczhang/checkpoints/Qwen3-Omni-30B-A3B-Instruct \
+  --output_dir /sn-post/kckczhang/checkpoints/aero-realtime-codec-8B-init
+```
+
+### 3. Run the 10-step debug training
+
+```bash
+AERO_CODEC_WORKSPACE=/sn-post/kckczhang bash scripts/train/launch.sh codec_debug
+```
+
+One GPU, batch size 1, no packing, bf16, gradient checkpointing, 10 steps,
+no checkpoint saving, no reporting, Liger and RMPad enabled.  Generated
+checkpoints and outputs stay **outside git**.
