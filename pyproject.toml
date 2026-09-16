@@ -26,7 +26,7 @@ license = { text = "MIT" }
 dependencies = [
     "decord",
     "librosa",
-    "lmms-engine[all] @ git+https://github.com/EvolvingLMMs-Lab/lmms-engine.git@aero-realtime",
+    "lmms-engine[all] @ git+https://github.com/EvolvingLMMs-Lab/lmms-engine.git@main",
     "qwen-vl-utils",
     "transformers==5.8.1",
 ]
