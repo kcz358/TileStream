@@ -25,6 +25,7 @@ license = { text = "MIT" }
 # that a training-only environment never pulls the serving stack.
 dependencies = [
     "decord",
+    "flash-linear-attention>=0.5.2,<0.6",
     "librosa",
     "lmms-engine[all] @ git+https://github.com/EvolvingLMMs-Lab/lmms-engine.git@main",
     "qwen-vl-utils",
