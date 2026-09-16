@@ -57,6 +57,9 @@ exclude = [
     "test"
 ]
 
+[project.scripts]
+aero-realtime-train = "aero_realtime.train:main"
+
 [project.urls]
 Homepage = "https://kcz358.github.io/aero-realtime/"
 Repository = "https://github.com/kcz358/aero-realtime"
