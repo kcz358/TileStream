@@ -20,17 +20,23 @@ classifiers = [
 ]
 requires-python = ">=3.8"
 license = { text = "MIT" }
+# Base/training dependencies: the LMMs-Engine training stack and the shared
+# data/feature utilities it relies on. vLLM lives in the `inference` extra so
+# that a training-only environment never pulls the serving stack.
 dependencies = [
     "decord",
     "librosa",
+    "lmms-engine>=0.1.4",
     "qwen-vl-utils",
     "transformers==5.8.1",
-    "vllm==0.19.0",
-    "vllm-omni @ git+https://github.com/kcz358/vllm-omni.git@integrate-aero-realtime",
 ]
 
 [project.optional-dependencies]
-opt = [
+# Serving stack for the realtime demo and benchmark scripts (vLLM + the
+# vllm-omni Aero path). Install with `pip install "aero-realtime[inference]"`.
+inference = [
+    "vllm==0.19.0",
+    "vllm-omni @ git+https://github.com/kcz358/vllm-omni.git@integrate-aero-realtime",
 ]
 
 # Note: the streaming Qwen3-TTS package is intentionally NOT listed here. It must
