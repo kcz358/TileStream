@@ -19,7 +19,16 @@ sending them to the TTS server, so silence stays silent.
 
 ## Start the Qwen3-TTS server
 
-Run this with the Qwen3-TTS environment:
+The TTS service needs its own environment: `qwen-tts` pins a different
+`transformers`/`torch` stack than the Aero (vLLM) environment, so install it
+separately instead of adding it to the Aero dependencies.
+
+```bash
+python -m venv .venv-tts && source .venv-tts/bin/activate
+pip install "qwen-tts @ git+https://github.com/kcz358/Qwen3-TTS-streaming.git@main"
+```
+
+Then run this with that Qwen3-TTS environment:
 
 ```bash
 python examples/online/tts_server.py \

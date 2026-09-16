@@ -101,18 +101,23 @@ model directly in this [HF Space demo](https://huggingface.co/spaces/kcz358/aero
 
 The online demo can forward each generated Aero text token to a streaming
 Qwen3-TTS service so that audio is synthesized as the text arrives (partial
-text -> partial audio). This needs an extra package that is **not** installed by
-default, because it lives in a separate fork and pulls in its own dependencies:
+text -> partial audio).
+
+This TTS package is **not** part of `aero-realtime` and must be installed in its
+**own separate environment**. Do not add it to the Aero environment: it pins a
+different `transformers`/`torch` stack (e.g. `transformers>=4.57.3`) that would
+conflict with the Aero (vLLM) environment (`transformers==5.8.1`).
 
 ```bash
-pip install "aero-realtime[streaming-tts]"
+# Create and use a dedicated environment for the TTS service.
+python -m venv .venv-tts && source .venv-tts/bin/activate
+
+# Install the streaming Qwen3-TTS fork (adds partial text -> partial audio,
+# i.e. create_text_token_stream()).
+pip install "qwen-tts @ git+https://github.com/kcz358/Qwen3-TTS-streaming.git@main"
 ```
 
-This installs `qwen-tts` from
-[kcz358/Qwen3-TTS-streaming](https://github.com/kcz358/Qwen3-TTS-streaming),
-which adds the `create_text_token_stream()` session used by
-`examples/online/tts_server.py` (each new codec frame is emitted as soon as it is
-produced). Start it in its own environment:
+Start the server from that dedicated environment (in its own terminal):
 
 ```bash
 python examples/online/tts_server.py \
@@ -120,8 +125,9 @@ python examples/online/tts_server.py \
   --device cuda:1 --port 8091 --emit-every-frames 1
 ```
 
-and pass `--tts-url ws://HOST:8091/v1/tts/stream` to `examples/online/client.py`.
-See `examples/online/README.md` for the protocol and the TTS lag/RTF benchmark.
+Then run the Aero client from the Aero environment and point it at the TTS
+server with `--tts-url ws://HOST:8091/v1/tts/stream`. See
+`examples/online/README.md` for the protocol and the TTS lag/RTF benchmark.
 
 ## Training
 

@@ -30,13 +30,13 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# Needed only for the streaming Qwen3-TTS side of the online demo. The fork adds
-# partial-text -> partial-audio streaming (see examples/online/tts_server.py).
-streaming-tts = [
-    "qwen-tts @ git+https://github.com/kcz358/Qwen3-TTS-streaming.git@main",
-]
 opt = [
 ]
+
+# Note: the streaming Qwen3-TTS package is intentionally NOT listed here. It must
+# be installed in a separate environment because it pins a different
+# transformers/torch stack than the Aero (vLLM) environment. See the
+# "Streaming text-to-speech (optional)" section in README.md.
 
 [tool.setuptools.packages.find]
 where = ["src"]
