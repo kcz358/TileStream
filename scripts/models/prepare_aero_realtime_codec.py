@@ -77,7 +77,9 @@ def main() -> int:
         verify_checkpoint_shards(d)
 
     # ---- Delegate to the codec-aware preparation routine ----
-    from aero_realtime.models.prepare_codec import prepare_init
+    import os, sys as _sys
+    _sys.path.insert(0, os.path.join(REPO_ROOT, "scripts", "models"))
+    from codec_prep.prepare_codec import prepare_init
 
     return prepare_init(
         vision_model_id=args.vision_model,

@@ -1,18 +1,6 @@
 # coding=utf-8
-"""Offline codec preprocessing, artifact loading and processing."""
+"""Training-time dataset package for Aero Realtime Codec.
 
-from .codec_adapter import (
-    PreparedCodecSample,
-    SparseBlockError,
-    SparseVideo,
-    order_blocks_for_frame,
-    restore_sparse_frames,
-)
-
-__all__ = [
-    "PreparedCodecSample",
-    "SparseBlockError",
-    "SparseVideo",
-    "order_blocks_for_frame",
-    "restore_sparse_frames",
-]
+Offline preprocessing lives under ``scripts/data/codec``; this package only
+holds the runtime loader/processor/collator.
+"""

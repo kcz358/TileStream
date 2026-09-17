@@ -72,7 +72,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     os.makedirs(artifacts_root, exist_ok=True)
 
     # ----- dataset selection (dedup by video key) -------------------------
-    from aero_realtime.dataset.select import select_debug_samples
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from codec_prep.select import select_debug_samples
 
     selection = select_debug_samples(cfg)
     videos_file = os.path.join(output_root, "videos_to_process.json")
@@ -110,7 +111,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         return 0
 
     # ----- Phase B: artifacts -> manifest + shards ------------------------
-    from aero_realtime.dataset.preprocess import run_phase_b
+    from codec_prep.preprocess import run_phase_b
 
     rc = run_phase_b(
         cfg=cfg,

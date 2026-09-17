@@ -23,8 +23,8 @@ from lmms_engine.mapping_func import (
     register_model,
 )
 
-from .models.configuration_aero_realtime_codec import AeroRealtimeCodecConfig
-from .models.modeling_aero_realtime_codec import AeroRealtimeCodecForConditionalGeneration
+from .models.aero_realtime_codec.configuration_aero_realtime_codec import AeroRealtimeCodecConfig
+from .models.aero_realtime_codec.modeling_aero_realtime_codec import AeroRealtimeCodecForConditionalGeneration
 
 _REGISTERED = False
 
@@ -43,8 +43,8 @@ def register_model_and_config() -> None:
 
 def register_dataset_and_processor() -> None:
     """Import the dataset/processor modules so their decorators run."""
-    from .dataset import iterable as _iterable  # noqa: F401
-    from .dataset import processor as _processor  # noqa: F401
+    from .dataset.aero_realtime_codec import iterable as _iterable  # noqa: F401
+    from .dataset.aero_realtime_codec import processor as _processor  # noqa: F401
 
     expected_ds = "aero_realtime_codec_iterable"
     expected_proc = "aero_realtime_codec"
@@ -75,7 +75,7 @@ def register_patches() -> None:
     ``aero_realtime.models.codec_liger`` when present.
     """
     try:
-        from .models import codec_liger  # noqa: F401
+        from .models.aero_realtime_codec import codec_liger  # noqa: F401
     except Exception:
         # Liger/RMPad bindings are optional; training works without them.
         pass

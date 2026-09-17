@@ -29,8 +29,8 @@ from lmms_engine.models.aero_realtime.configuration_aero_realtime import AeroRea
 from lmms_engine.models.aero_realtime.modeling_aero_realtime import AeroRealtimeMultiModalProjector
 from lmms_engine.models.aero_realtime.processing_aero_realtime import AeroRealtimeProcessor
 
-from .configuration_aero_realtime_codec import AeroRealtimeCodecConfig
-from .modeling_aero_realtime_codec import AeroRealtimeCodecForConditionalGeneration
+from aero_realtime.models.aero_realtime_codec.configuration_aero_realtime_codec import AeroRealtimeCodecConfig
+from aero_realtime.models.aero_realtime_codec.modeling_aero_realtime_codec import AeroRealtimeCodecForConditionalGeneration
 
 SPECIAL_TOKENS = [
     "<|audio_start|>",

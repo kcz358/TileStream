@@ -94,7 +94,7 @@ def test_dataset_does_not_import_codec_video_prep():
     integration.register_all()
     import importlib
 
-    mod = importlib.import_module("aero_realtime.dataset.iterable")
+    mod = importlib.import_module("aero_realtime.dataset.aero_realtime_codec.iterable")
     assert mod is not None
     assert "codec_video_prep" not in sys.modules, "dataset import pulled in codec_video_prep"
 
@@ -114,8 +114,8 @@ def test_one_training_step_on_prepared_batch():
     import pyarrow.parquet as pq
     from safetensors.torch import load_file
     from lmms_engine.datasets.processor import ProcessorConfig
-    from aero_realtime.dataset.processor import AeroRealtimeCodecDataProcessor
-    from aero_realtime.dataset.collator import AeroRealtimeCodecCollator
+    from aero_realtime.dataset.aero_realtime_codec.processor import AeroRealtimeCodecDataProcessor
+    from aero_realtime.dataset.aero_realtime_codec.collator import AeroRealtimeCodecCollator
     from transformers import AutoModelForCausalLM
 
     table = pq.read_table(os.path.join(ARTIFACT_ROOT, "manifest.parquet"))

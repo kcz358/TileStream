@@ -28,14 +28,14 @@ from lmms_engine.models.aero_realtime.configuration_aero_realtime import (  # no
     AeroRealtimeAudioEncoderConfig,
 )
 
-from aero_realtime.models.configuration_aero_realtime_codec import AeroRealtimeCodecConfig  # noqa: E402
-from aero_realtime.models.modeling_aero_realtime_codec import (  # noqa: E402
+from aero_realtime.models.aero_realtime_codec.configuration_aero_realtime_codec import AeroRealtimeCodecConfig  # noqa: E402
+from aero_realtime.models.aero_realtime_codec.modeling_aero_realtime_codec import (  # noqa: E402
     AeroRealtimeCodecForConditionalGeneration,
 )
-from aero_realtime.models.modeling_sparse_vision import (  # noqa: E402
+from aero_realtime.models.aero_realtime_codec.modeling_sparse_vision import (  # noqa: E402
     AeroRealtimeSparseVisionModel,
 )
-from aero_realtime.models.sparse_positions import (  # noqa: E402
+from aero_realtime.models.aero_realtime_codec.sparse_positions import (  # noqa: E402
     build_frame_cu_seqlens,
     visual_mrope_positions,
 )
