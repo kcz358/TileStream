@@ -2,8 +2,8 @@
 """Forward invariants for the sparse Aero Realtime Codec model.
 
 This is one of exactly two test files for the codec feature (the other is the
-debug-training smoke test).  Everything here is synthetic and CPU-only: no
-prepared data, no checkpoint, no real video or audio.
+debug-training smoke test). Everything here is synthetic; forward tests run on
+CUDA with the linearized Qwen3-VL patch embed.
 """
 
 from __future__ import annotations
@@ -23,10 +23,12 @@ from transformers.models.qwen3_vl.configuration_qwen3_vl import (  # noqa: E402
     Qwen3VLTextConfig,
     Qwen3VLVisionConfig,
 )
+from transformers.models.qwen3_vl.modeling_qwen3_vl import Qwen3VLVisionPatchEmbed  # noqa: E402
 
 from lmms_engine.models.aero_realtime.configuration_aero_realtime import (  # noqa: E402
     AeroRealtimeAudioEncoderConfig,
 )
+from lmms_engine.models.qwen3_vl.qwen3_vl_ops import patch_embed_forward  # noqa: E402
 
 from aero_realtime.models.aero_realtime_codec.configuration_aero_realtime_codec import AeroRealtimeCodecConfig  # noqa: E402
 from aero_realtime.models.aero_realtime_codec.modeling_aero_realtime_codec import (  # noqa: E402
@@ -43,6 +45,9 @@ from aero_realtime.models.aero_realtime_codec.sparse_positions import (  # noqa:
 PATCH = 16
 BLOCK = 2
 MERGE = 4  # block_size ** 2
+CUDA_FORWARD = pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required for forward tests")
+
+Qwen3VLVisionPatchEmbed.forward = patch_embed_forward
 
 
 def _tiny_config() -> AeroRealtimeCodecConfig:
@@ -102,7 +107,7 @@ def _block(h: int, w: int):
     return [(h, w), (h, w + 1), (h + 1, w), (h + 1, w + 1)]
 
 
-def _build_fixture(num_frames: int = 2, grid_hw=(4, 4), blocks_per_frame=2, seed: int = 0):
+def _build_fixture(num_frames: int = 2, grid_hw=(4, 4), blocks_per_frame=2, seed: int = 0, device=None):
     """Two source frames, each with a couple of selected 2x2 blocks."""
     g = torch.Generator().manual_seed(seed)
     positions = []
@@ -112,25 +117,26 @@ def _build_fixture(num_frames: int = 2, grid_hw=(4, 4), blocks_per_frame=2, seed
             w0 = (b * BLOCK) % (grid_hw[1] - BLOCK + 1)
             for (h, w) in _block(h0, w0):
                 positions.append((f, h, w))
-    patch_positions = torch.tensor(positions, dtype=torch.long)
+    patch_positions = torch.tensor(positions, dtype=torch.long, device=device)
     n = patch_positions.shape[0]
-    pixel_values = torch.randn(n, 2, 3, PATCH, PATCH, generator=g)
+    pixel_values = torch.randn(n, 2, 3, PATCH, PATCH, generator=g).to(device=device)
     counts = []
     for f in range(num_frames):
         counts.append(int((patch_positions[:, 0] == f).sum().item()))
     return (
         pixel_values,
         patch_positions,
-        torch.tensor(counts, dtype=torch.long),
-        torch.tensor([list(grid_hw)] * num_frames, dtype=torch.long),
+        torch.tensor(counts, dtype=torch.long, device=device),
+        torch.tensor([list(grid_hw)] * num_frames, dtype=torch.long, device=device),
     )
 
 
+@CUDA_FORWARD
 def test_sparse_vision_shape_and_merge_count():
     cfg = _tiny_config()
     torch.manual_seed(0)
-    vision = AeroRealtimeSparseVisionModel(cfg.vision_config).eval()
-    pix, pos, counts, grids = _build_fixture()
+    vision = AeroRealtimeSparseVisionModel(cfg.vision_config).cuda().eval()
+    pix, pos, counts, grids = _build_fixture(device="cuda")
     out = vision(pix, pos, counts, grids)
     n_blocks = pix.shape[0] // MERGE
     assert out.merged.shape[0] == n_blocks
@@ -161,11 +167,12 @@ def test_visual_mrope_uses_original_coordinates():
     assert w.tolist() == [0, 4]
 
 
+@CUDA_FORWARD
 def test_later_frame_does_not_change_earlier_features():
     cfg = _tiny_config()
     torch.manual_seed(0)
-    vision = AeroRealtimeSparseVisionModel(cfg.vision_config).eval()
-    pix, pos, counts, grids = _build_fixture()
+    vision = AeroRealtimeSparseVisionModel(cfg.vision_config).cuda().eval()
+    pix, pos, counts, grids = _build_fixture(device="cuda")
     with torch.no_grad():
         out_a = vision(pix, pos, counts, grids).merged
         pix2 = pix.clone()
@@ -178,48 +185,53 @@ def test_later_frame_does_not_change_earlier_features():
     assert diff == 0.0, f"earlier frame changed by {diff}"
 
 
-def _build_sequence(model, num_video_blocks: int):
+def _build_sequence(model, num_video_blocks: int, device=None):
     """Build input ids/labels/text-stream with matching placeholders."""
     cfg = model.config
     n = 8
-    ids = torch.randint(3, 200, (1, n))
+    ids = torch.randint(3, 200, (1, n), device=device)
     ids[0, 1] = cfg.vision_start_token_index
-    video_ids = torch.full((num_video_blocks,), cfg.video_token_index, dtype=torch.long)
+    video_ids = torch.full((num_video_blocks,), cfg.video_token_index, dtype=torch.long, device=device)
     ids = torch.cat([ids[0, :2], video_ids, ids[0, 2:]]).unsqueeze(0)
     text_stream = ids.clone()
     labels = ids.clone()
     L = ids.shape[1]
-    position_ids = torch.zeros(3, 1, L, dtype=torch.long)
-    position_ids[0] = torch.arange(L)
-    position_ids[1] = torch.arange(L)
-    position_ids[2] = torch.arange(L)
+    position_ids = torch.zeros(3, 1, L, dtype=torch.long, device=device)
+    position_ids[0] = torch.arange(L, device=device)
+    position_ids[1] = torch.arange(L, device=device)
+    position_ids[2] = torch.arange(L, device=device)
     return ids, text_stream, labels, position_ids
 
 
+@CUDA_FORWARD
 def test_full_forward_finite_loss_and_gradients():
     cfg = _tiny_config()
     torch.manual_seed(0)
-    model = AeroRealtimeCodecForConditionalGeneration(cfg).train()
-    pix, pos, counts, grids = _build_fixture()
+    model = AeroRealtimeCodecForConditionalGeneration(cfg).cuda().train()
+    pix, pos, counts, grids = _build_fixture(device="cuda")
     n_blocks = pix.shape[0] // MERGE
-    ids, text_stream, labels, position_ids = _build_sequence(model, n_blocks)
+    ids, text_stream, labels, position_ids = _build_sequence(model, n_blocks, device="cuda")
     B, L = ids.shape
 
     mel, chunk = 4, 8
-    input_features = torch.randn(B, 128, mel * 4)
-    audio_mask = torch.ones(B, mel * 4, dtype=torch.long)
+    input_features = torch.randn(B, 128, mel * 4, device="cuda")
+    audio_mask = torch.ones(B, mel * 4, dtype=torch.long, device="cuda")
 
     # audio placeholders: one per encoder chunk
     audio_tok = cfg.audio_token_index
     ids_audio = ids.clone()
     n_audio = 2
-    ids_audio = torch.cat([ids_audio, torch.full((B, n_audio), audio_tok, dtype=torch.long)], dim=1)
-    text_stream = torch.cat([text_stream, torch.full((B, n_audio), audio_tok, dtype=torch.long)], dim=1)
+    ids_audio = torch.cat(
+        [ids_audio, torch.full((B, n_audio), audio_tok, dtype=torch.long, device="cuda")], dim=1
+    )
+    text_stream = torch.cat(
+        [text_stream, torch.full((B, n_audio), audio_tok, dtype=torch.long, device="cuda")], dim=1
+    )
     labels = torch.cat([labels, labels[:, -1:].repeat(1, n_audio)], dim=1)
     L2 = ids_audio.shape[1]
-    position_ids = torch.zeros(3, B, L2, dtype=torch.long)
+    position_ids = torch.zeros(3, B, L2, dtype=torch.long, device="cuda")
     for a in range(3):
-        position_ids[a] = torch.arange(L2)
+        position_ids[a] = torch.arange(L2, device="cuda")
 
     out = model(
         input_ids=ids_audio,
@@ -251,14 +263,15 @@ def test_full_forward_finite_loss_and_gradients():
     assert _grad_sum(model.multi_modal_projector) > 0, "no gradients reached the audio projector"
 
 
+@CUDA_FORWARD
 def test_feature_count_mismatch_raises():
     cfg = _tiny_config()
     torch.manual_seed(0)
-    model = AeroRealtimeCodecForConditionalGeneration(cfg).eval()
-    pix, pos, counts, grids = _build_fixture()
+    model = AeroRealtimeCodecForConditionalGeneration(cfg).cuda().eval()
+    pix, pos, counts, grids = _build_fixture(device="cuda")
     n_blocks = pix.shape[0] // MERGE
     # give one video placeholder too few
-    ids, text_stream, labels, position_ids = _build_sequence(model, n_blocks - 1)
+    ids, text_stream, labels, position_ids = _build_sequence(model, n_blocks - 1, device="cuda")
     with pytest.raises(ValueError):
         model(
             input_ids=ids,

@@ -1,22 +1,10 @@
-# Codec debug preprocessing config.
-#
-# LLaVA-only fixed debug subset: 1000 realtime + 1000 ordinary-QA rows.  Rows
-# that share a video are de-duplicated so the codec runs once per unique video;
-# every sample references that video's cached visual tensors.
-#
-# Phase A (codec-video-prep, numpy<2) runs in `codec_python`; Phase B (this
-# environment) restores sparse frames, caches audio, and writes the artifacts.
-#
-#   python scripts/data/preprocess_codec.py --config scripts/data/codec_debug.yaml
+# Codec preprocessing settings.
 
 # Root that holds the dataset folders (LLaVA-Video-178K, Livecc_sft, ...).
 data_folder_root: /sn-post/kckczhang/data
 
-# Where Phase A raw artifacts and the final manifest/shards are written.
+# Where the final index and safetensors shards are written.
 output_root: /sn-post/kckczhang/data/aero_realtime_codec_debug
-
-# Interpreter with codec-video-prep installed (numpy < 2).
-codec_python: /sn-post/kckczhang/aero-realtime/.venv_codec/bin/python
 
 # Saved Aero processor providing the audio feature extractor and tokenizer.
 processor_name: /sn-post/kckczhang/checkpoints/aero-realtime-4B
@@ -24,6 +12,7 @@ processor_name: /sn-post/kckczhang/checkpoints/aero-realtime-4B
 seed: 42
 max_duration_sec: 60
 num_workers: 32
+max_shard_gb: 10
 threads_per_worker: 2
 shard_size: 16
 
@@ -38,6 +27,14 @@ datasets:
 codec:
   frame_sampling_mode: fps
   sample_fps: 30
+  sample_fps_by_duration:
+    - max_duration_sec: 120
+      sample_fps: 30
+    - max_duration_sec: 540
+      sample_fps: 8
+    - max_duration_sec: 1800
+      sample_fps: 2
+    - sample_fps: 1
   grouping_mode: fixed
   group_size: 32
   images_per_group: 2

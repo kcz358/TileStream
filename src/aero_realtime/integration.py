@@ -68,17 +68,8 @@ def register_parallel() -> None:
 
 
 def register_patches() -> None:
-    """Register Liger/RMPad bindings for the codec model if available.
-
-    The codec model reuses Aero's language/audio kernels and keeps the supplied
-    ``position_ids``; the codec-aware bindings live in
-    ``aero_realtime.models.codec_liger`` when present.
-    """
-    try:
-        from .models.aero_realtime_codec import codec_liger  # noqa: F401
-    except Exception:
-        # Liger/RMPad bindings are optional; training works without them.
-        pass
+    """Register codec Liger/RMPad bindings."""
+    from .models.aero_realtime_codec import monkey_patch as _monkey_patch  # noqa: F401
 
 
 def register_all() -> None:

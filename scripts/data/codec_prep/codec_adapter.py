@@ -121,6 +121,8 @@ class PreparedCodecSample:
     estimated_length: int
     category: str = "ordinary_qa"
     video_key: str = ""
+    video_path: str = ""          # absolute path to the source video
+    data_folder: str = ""        # dataset root the relative url resolves against
     extra: Dict[str, Any] = field(default_factory=dict)
 
 

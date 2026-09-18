@@ -168,3 +168,4 @@ cython_debug/
 
 # superpowers subagent-driven-development scratch workspace
 /.superpowers/
+outputs/

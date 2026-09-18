@@ -135,25 +135,38 @@ class AeroRealtimeSparseVisionModel(Qwen3VLVisionModel):
 
         device = pixel_values.device
         # ---- 1. patch embedding (temporal duplication is already encoded) ----
+        # Flatten to ``[N, C*T*P*P]`` in the transformers convention so the tower
+        # works with either the stock conv3d patch embed or the linear-ised
+        # ``patch_embed_forward`` monkey patch (a key training speedup).
+        if pixel_values.dim() == 5:
+            pixel_values = pixel_values.reshape(pixel_values.shape[0], -1)
         hidden_states = self.patch_embed(pixel_values)
 
         # ---- 2. absolute embeddings from the COMPLETE source grid, gathered ----
-        # All frames share the same padded grid for codec video.
-        grid_h = int(video_source_grid_hw[0, 0].item())
-        grid_w = int(video_source_grid_hw[0, 1].item())
-        full_pos = _fast_pos_embed_for_grid(
-            self.pos_embed, self.num_grid_per_side, grid_h, grid_w
-        )
         h, w = patch_grid_coords(video_patch_positions, num_patches=n_patches)
         selected_hw = torch.stack((h, w), dim=-1).to(device)
-        gathered_pos = gather_full_grid_positions(full_pos, selected_hw, grid_h, grid_w)
+        frame_ids = video_patch_positions[:, 0].to(torch.long)
+        patch_grid_hw = video_source_grid_hw.index_select(0, frame_ids)
+        gathered_pos = hidden_states.new_empty(hidden_states.shape)
+        for grid_hw in torch.unique(patch_grid_hw, dim=0):
+            grid_h, grid_w = (int(v.item()) for v in grid_hw)
+            grid_mask = (patch_grid_hw == grid_hw).all(dim=-1)
+            grid_indices = grid_mask.nonzero(as_tuple=False).reshape(-1)
+            grid_selected_hw = selected_hw.index_select(0, grid_indices)
+            full_pos = _fast_pos_embed_for_grid(
+                self.pos_embed, self.num_grid_per_side, grid_h, grid_w
+            )
+            grid_pos = gather_full_grid_positions(
+                full_pos, grid_selected_hw, grid_h, grid_w
+            )
+            gathered_pos.index_copy_(0, grid_indices, grid_pos.to(gathered_pos.dtype))
         hidden_states = hidden_states + gathered_pos.to(hidden_states.dtype)
 
         # ---- 3. vision RoPE from ORIGINAL coordinates ----
         # The rotary table is indexed by absolute patch row/col, so it must cover
         # the largest grid dimension.  Using original coords (not compacted sparse
         # indices) preserves the true spatial relationship between patches.
-        max_hw = max(grid_h, grid_w)
+        max_hw = int(video_source_grid_hw.max().item())
         rotary_table = self.rotary_pos_emb(max_hw)
         rotary = vision_rope_from_original_coords(rotary_table, selected_hw)
         emb = torch.cat((rotary, rotary), dim=-1)

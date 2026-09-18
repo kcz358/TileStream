@@ -69,10 +69,18 @@ class AeroRealtimeCodecDataProcessor(AeroRealtimeDataProcessor):
         frame_patch_counts: Sequence[int],
         frame_grid_hw: Sequence[Sequence[int]],
         frame_gop_ids: Sequence[int],
-        audio_features: torch.Tensor,
-        audio_attention_mask: torch.Tensor,
+        audio_waveform,
+        audio_sampling_rate: int,
     ) -> Dict[str, Any]:
-        """Build one processed sample from prepared sparse inputs."""
+        """Build one processed sample from prepared sparse inputs.
+
+        ``audio_waveform`` is the clip's mono waveform (numpy or tensor); the
+        feature extractor and chunking run here, exactly as in
+        AeroRealtimeDataProcessor.
+        """
+        audio_features, audio_attention_mask = self._encode_audio(
+            audio_waveform, int(audio_sampling_rate)
+        )
         messages = json.loads(messages_json)
         hf_messages = self._to_hf_messages(messages)
         realtime_segments = self._realtime_segments(messages) if realtime else []
@@ -87,6 +95,15 @@ class AeroRealtimeCodecDataProcessor(AeroRealtimeDataProcessor):
             )
         if sum(int(c) for c in frame_patch_counts) != n_patches:
             raise ValueError("frame_patch_counts do not sum to the patch count")
+
+        frame_ordinals = torch.repeat_interleave(
+            torch.arange(len(frame_patch_counts), device=sparse_positions.device),
+            torch.as_tensor(frame_patch_counts, device=sparse_positions.device),
+        )
+        if int(frame_ordinals.numel()) != n_patches:
+            raise ValueError("dense frame ordinals do not match the patch count")
+        sparse_positions = sparse_positions.clone()
+        sparse_positions[:, 0] = frame_ordinals.to(sparse_positions.dtype)
 
         # Number of merged visual tokens contributed by each frame.
         frame_block_counts = [int(c) // unit for c in frame_patch_counts]
@@ -130,6 +147,47 @@ class AeroRealtimeCodecDataProcessor(AeroRealtimeDataProcessor):
             "input_features": audio_features,
             "audio_attention_mask": audio_attention_mask.to(torch.long),
         }
+
+    def _encode_audio(self, waveform, sampling_rate: int):
+        """Feature-extract a waveform and chunk it.
+
+        Copied verbatim from ``AeroRealtimeDataProcessor.process`` (the
+        ``if audios is not None`` block): call the feature extractor, then
+        reshape into ``[B*N, F, chunk_mel]`` with an ``[B*N, chunk_enc]`` mask.
+        """
+        import numpy as np
+
+        if isinstance(waveform, torch.Tensor):
+            waveform = waveform.detach().to(torch.float32).cpu().numpy()
+        audio_inputs = self.processor.feature_extractor(
+            [waveform],
+            sampling_rate=sampling_rate or self.sampling_rate,
+            return_attention_mask=True,
+            padding="longest",
+            return_tensors="pt",
+        )
+        audio_inputs["audio_attention_mask"] = audio_inputs.pop("attention_mask")
+
+        feats = torch.as_tensor(audio_inputs["input_features"])
+        mel_mask = torch.as_tensor(audio_inputs["audio_attention_mask"])
+        mel_mask = torch.nn.functional.pad(mel_mask, (0, feats.shape[-1] - mel_mask.shape[-1]), value=1)
+
+        if self.processor.chunk_audio:
+            chunk_mel = self.processor.audio_length_per_tok
+            chunk_enc = chunk_mel // 2
+            pad = (-feats.shape[-1]) % chunk_mel
+            feats = torch.nn.functional.pad(feats, (0, pad))
+            mel_mask = torch.nn.functional.pad(mel_mask, (0, pad))
+            B, F, T_mel = feats.shape
+            N = T_mel // chunk_mel
+            feats = feats.view(B, F, N, chunk_mel).permute(0, 2, 1, 3).reshape(B * N, F, chunk_mel)
+            chunk_valid = mel_mask.view(B, N, chunk_mel).all(-1)  # [B, N]
+            enc_mask = chunk_valid.unsqueeze(-1).expand(B, N, chunk_enc).reshape(B * N, chunk_enc).long()
+        else:
+            T_enc = mel_mask.shape[-1] // 2
+            enc_mask = mel_mask[:, : T_enc * 2].view(mel_mask.shape[0], T_enc, 2).all(-1).long()
+
+        return feats, enc_mask
 
     # ------------------------------------------------------------------
     # Message conversion
@@ -222,12 +280,10 @@ class AeroRealtimeCodecDataProcessor(AeroRealtimeDataProcessor):
         tail = input_ids[anchor_pos + 1 :]
 
         # ---- 2. Audio slot timeline ----
-        # The cached mask is at the post-conv2 encoder length; the LM consumes
-        # one audio token per ``audio_length_per_tok`` encoder frames, matching
-        # the audio tower's downsample factor.
-        enc_len = int(audio_attention_mask.reshape(-1).numel())
         audio_enc_per_tok = int(getattr(self.processor, "audio_length_per_tok", 8))
-        total_audio_slots = enc_len // audio_enc_per_tok
+        downsample_factor = int(getattr(self.processor, "downsample_factor", 4))
+        valid_audio_per_chunk = audio_attention_mask.sum(-1) // downsample_factor
+        total_audio_slots = int(valid_audio_per_chunk.sum().item())
         # Each audio token spans ``audio_enc_per_tok`` encoder frames; the
         # encoder hop is 4 mel frames at 10ms, so one token is ~0.32s.
         audio_token_seconds = audio_enc_per_tok * 4 * 0.01

@@ -12,6 +12,8 @@ from typing import Any, Dict, List
 
 import torch
 
+from lmms_engine.datasets.collator.aero_realtime_collator import AeroRealtimeCollator
+
 POSITION_PAD_VALUE = 1
 
 
@@ -22,6 +24,8 @@ class AeroRealtimeCodecCollator:
     def __call__(self, samples: List[Dict[str, Any]]) -> Dict[str, Any]:
         if not samples:
             return {}
+        if isinstance(samples[0], list):
+            samples = [sample for pack in samples for sample in pack]
 
         max_len = max(int(s["input_ids"].shape[-1]) for s in samples)
         batch_size = len(samples)
@@ -66,10 +70,23 @@ class AeroRealtimeCodecCollator:
         position_ids = torch.cat(pos, dim=1)
 
         pixel_values_videos = torch.cat([s["pixel_values_videos"] for s in samples], dim=0)
-        video_patch_positions = torch.cat([s["video_patch_positions"] for s in samples], dim=0)
-        # Audio features are per-sample [mel, chunk]; stack back to [B, mel, chunk]
-        # (the shard stores them without the batch dimension).
-        input_features = torch.stack([s["input_features"] for s in samples], dim=0)
+        video_patch_positions_parts = []
+        frame_offset = 0
+        for sample in samples:
+            patch_positions = sample["video_patch_positions"].clone()
+            patch_positions[:, 0] += frame_offset
+            video_patch_positions_parts.append(patch_positions)
+            frame_offset += int(sample["video_frame_patch_counts"].numel())
+        video_patch_positions = torch.cat(video_patch_positions_parts, dim=0)
+
+        # Audio tensors, handled exactly as AeroRealtimeCollator does: right-pad
+        # the last dim to the batch max, then concat on dim 0.
+        input_features = AeroRealtimeCollator._concat_pad_last_dim(
+            [s["input_features"] for s in samples], pad_value=0.0
+        )
+        audio_attention_mask = AeroRealtimeCollator._concat_pad_last_dim(
+            [s["audio_attention_mask"] for s in samples], pad_value=0
+        )
 
         return {
             "input_ids": input_ids,
@@ -88,7 +105,5 @@ class AeroRealtimeCodecCollator:
                 [s["video_source_grid_hw"].reshape(-1, 2).to(torch.long) for s in samples], dim=0
             ),
             "input_features": input_features,
-            "audio_attention_mask": torch.stack(
-                [s["audio_attention_mask"].reshape(-1) for s in samples], dim=0
-            ),
+            "audio_attention_mask": audio_attention_mask,
         }

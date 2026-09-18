@@ -1,15 +1,15 @@
-# Codec debug training: one GPU, 10 steps, no packing, no reporting, no saves.
+# Codec debug training: 8 GPUs, 10 steps, packing, no reporting, no saves.
 #
 # Launch:
-#   AERO_CODEC_WORKSPACE=/sn-post/kckczhang bash scripts/train/launch.sh codec_debug
+#   AERO_CODEC_WORKSPACE=/sn-post/kckczhang NGPUS=8 bash scripts/train/launch.sh codec_debug
 
 trainer_type: fsdp2_trainer
 config_yaml: null
 extra_kwargs: {}
 dataset_config:
   dataset_type: aero_realtime_codec_iterable
-  dataset_format: arrow
-  dataset_path: /sn-post/kckczhang/data/aero_realtime_codec_debug
+  dataset_format: yaml
+  dataset_path: null
   processor_config:
     processor_name: /sn-post/kckczhang/checkpoints/aero-realtime-codec-8B-init
     processor_type: aero_realtime_codec
@@ -17,19 +17,49 @@ dataset_config:
       rt_pad_label_mask_ratio: 0.95
       codec_patch_size: 16
       codec_block_size: 2
-  datasets: []
+  datasets:
+    - path: /sn-post/kckczhang/data/LLaVA-Video-178K/lmms_engine_parquet/llava_video_realtime_103968.parquet
+      data_folder: /sn-post/kckczhang/data/LLaVA-Video-178K
+      data_type: parquet
+    - path: /sn-post/kckczhang/data/LLaVA-Video-178K/lmms_engine_parquet/llava_video_qa_shard1_597773_samples.parquet
+      data_folder: /sn-post/kckczhang/data/LLaVA-Video-178K
+      data_type: parquet
   shuffle: true
   eval_dataset_path: null
   object_storage: none
   bucket_name: null
-  packing: false
+  packing: true
   packing_strategy: balanced
-  packing_length: 65536
+  packing_length: 95000
   filter_overlong: true
   filter_overlong_workers: 1
   max_length: null
+  extra_kwargs:
+    codec_backend: on_the_fly
+    codec:
+      frame_sampling_mode: fps
+      sample_fps: 30
+      sample_fps_by_duration:
+        - max_duration_sec: 120
+          sample_fps: 30
+        - max_duration_sec: 540
+          sample_fps: 8
+        - max_duration_sec: 1800
+          sample_fps: 2
+        - sample_fps: 1
+      grouping_mode: fixed
+      group_size: 32
+      images_per_group: 2
+      patch_size: 16
+      block_size: 2
+      max_pixels: 360448
+      avoid_keyframes: false
+      thread_count: 1
+      decode_backend: cv_reader_pixels
+    packing_kwargs:
+      num_buckets: 10
 trainer_args:
-  output_dir: /sn-post/kckczhang/output/aero_realtime_codec_debug
+  output_dir: /sn-post/kckczhang/output/aero_realtime_codec_onthefly_100k_10steps
   do_train: true
   do_eval: false
   do_predict: false
@@ -59,8 +89,10 @@ trainer_args:
   bf16: true
   tf32: true
   dataloader_drop_last: false
-  dataloader_num_workers: 0
-  run_name: aero_realtime_codec_debug
+  dataloader_num_workers: 2
+  dataloader_prefetch_factor: 4
+  dataloader_persistent_workers: true
+  run_name: aero_realtime_codec_onthefly_100k_10steps
   remove_unused_columns: false
   fsdp_config:
     transformer_layer_cls_to_wrap:
