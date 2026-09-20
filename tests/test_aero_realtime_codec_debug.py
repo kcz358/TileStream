@@ -92,14 +92,14 @@ def test_debug_yaml_wires_codec_types():
     from omegaconf import OmegaConf
 
     cfg = OmegaConf.load(str(DEBUG_YAML))
+    assert cfg.trainer_type == "aero_realtime_codec_fsdp2_trainer"
     assert cfg.dataset_config.dataset_type == "aero_realtime_codec_iterable"
     assert cfg.dataset_config.processor_config.processor_type == "aero_realtime_codec"
     assert cfg.model_config.model_type == "aero_realtime_codec"
     assert int(cfg.trainer_args.max_steps) == 10
     assert bool(cfg.trainer_args.do_train) is True
-    # vit_frame_parallel must not be enabled for sparse codec video.
     patch_type = cfg.model_config.monkey_patch_kwargs.patch_type
-    assert "vit_frame_parallel" not in list(patch_type)
+    assert "vit_frame_parallel" in list(patch_type)
 
 
 def test_codec_monkey_patches_are_registered():
@@ -109,6 +109,7 @@ def test_codec_monkey_patches_are_registered():
     integration.register_all()
     assert "liger" in MONKEY_PATCHER["aero_realtime_codec"]
     assert "rmpad" in MONKEY_PATCHER["aero_realtime_codec"]
+    assert "vit_frame_parallel" in MONKEY_PATCHER["aero_realtime_codec"]
 
 
 def test_dataset_does_not_import_codec_video_prep():

@@ -10,9 +10,7 @@ Importing this module (done by ``python -m aero_realtime.train``) registers:
 All registration is idempotent so torchrun workers importing the module more
 than once do not raise duplicate-registration errors.
 
-This module never imports ``codec_video_prep`` and never registers
-``vit_frame_parallel`` (its dense-grid assumptions do not hold for sparse
-per-frame sequences).
+This module never imports ``codec_video_prep``.
 """
 
 from __future__ import annotations
@@ -67,6 +65,10 @@ def register_parallel() -> None:
         pass
 
 
+def register_trainer() -> None:
+    from .trainer import fsdp2_trainer as _fsdp2_trainer  # noqa: F401
+
+
 def register_patches() -> None:
     """Register codec Liger/RMPad bindings."""
     from .models.aero_realtime_codec import monkey_patch as _monkey_patch  # noqa: F401
@@ -79,5 +81,6 @@ def register_all() -> None:
     register_model_and_config()
     register_dataset_and_processor()
     register_parallel()
+    register_trainer()
     register_patches()
     _REGISTERED = True

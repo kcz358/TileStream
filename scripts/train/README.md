@@ -67,5 +67,13 @@ failure logs, worker indexes, and `shards/*.safetensors`.
 bash scripts/train/launch.sh codec
 ```
 
+To use an experiment config outside `scripts/train`, pass its path before any
+Hydra overrides:
+
+```bash
+bash scripts/train/launch.sh codec temp/configs/experiment.yaml \
+  trainer_args.max_steps=100
+```
+
 Eight GPUs, balanced packing, bf16, gradient checkpointing, 10 steps, no
 checkpoint saving, no reporting, Liger and RMPad enabled.

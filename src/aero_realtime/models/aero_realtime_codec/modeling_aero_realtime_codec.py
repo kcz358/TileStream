@@ -48,6 +48,9 @@ class AeroRealtimeCodecForConditionalGeneration(AeroRealtimeForConditionalGenera
         video_source_grid_hw: torch.LongTensor,
     ) -> torch.Tensor:
         """Encode sparse codec patches; one feature per selected 2x2 block."""
+        from .flops import record_sparse_vision_work
+
+        record_sparse_vision_work(video_frame_patch_counts.detach().cpu().tolist())
         out = self.vision_tower(
             pixel_values_videos,
             video_patch_positions,

@@ -12,6 +12,9 @@ Aero Realtime is a native proactive audio-video language model whose input and
 output share one aligned autoregressive stream. The released 4B checkpoint is
 available at [kcz358/aero-realtime-4B](https://huggingface.co/kcz358/aero-realtime-4B).
 
+The sparse codec training architecture is documented in
+[docs/codec-training-design.md](docs/codec-training-design.md).
+
 ## Realtime Interaction
 
 ![Comparison of realtime multimodal architectures](assets/readme/realtime_compare.png)

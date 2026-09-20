@@ -169,3 +169,5 @@ cython_debug/
 # superpowers subagent-driven-development scratch workspace
 /.superpowers/
 outputs/
+# Weights & Biases run logs
+wandb/
