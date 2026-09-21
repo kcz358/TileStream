@@ -69,6 +69,11 @@ def register_trainer() -> None:
     from .trainer import fsdp2_trainer as _fsdp2_trainer  # noqa: F401
 
 
+def register_merger() -> None:
+    """Import the codec merger so its model registration runs."""
+    from .merger import fsdp2 as _fsdp2_merger  # noqa: F401
+
+
 def register_patches() -> None:
     """Register codec Liger/RMPad bindings."""
     from .models.aero_realtime_codec import monkey_patch as _monkey_patch  # noqa: F401
@@ -82,5 +87,6 @@ def register_all() -> None:
     register_dataset_and_processor()
     register_parallel()
     register_trainer()
+    register_merger()
     register_patches()
     _REGISTERED = True
