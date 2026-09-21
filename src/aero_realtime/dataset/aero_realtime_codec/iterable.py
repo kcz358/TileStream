@@ -25,7 +25,9 @@ import torch
 import torch.distributed as dist
 from torch.utils.data import get_worker_info
 
-from lmms_engine.datasets.iterable.base_iterable_dataset import BaseIterableDataset
+from lmms_engine.datasets.iterable.aero_realtime_iterable_dataset import (
+    AeroRealtimeIterableDataset,
+)
 from lmms_engine.datasets.packing import build_online_packer
 from lmms_engine.mapping_func import register_dataset
 from lmms_engine.utils.data_utils import DataUtilities
@@ -38,12 +40,11 @@ def _load_parquet(path: str) -> List[Dict[str, Any]]:
 
 
 @register_dataset("aero_realtime_codec_iterable")
-class AeroRealtimeCodecIterableDataset(BaseIterableDataset):
+class AeroRealtimeCodecIterableDataset(AeroRealtimeIterableDataset):
     """Yields processed codec samples from prepared video-level assets."""
 
     def __init__(self, config) -> None:
         super().__init__(config)
-        self._load_state: Dict[str, Any] = {}
 
     def _build_from_config(self) -> None:
         extra_kwargs = getattr(self.config, "extra_kwargs", {})
@@ -92,7 +93,12 @@ class AeroRealtimeCodecIterableDataset(BaseIterableDataset):
                 **getattr(self.config, "extra_kwargs", {}).get("packing_kwargs", {}),
             )
 
-        for index in indices:
+        if not getattr(self, "_resuming", False):
+            self.cur_idx = 0
+        self._resuming = False
+
+        while self.cur_idx < len(indices):
+            index = indices[self.cur_idx]
             row = self.rows[index]
             data_folder = self.data_folders[index]
             if self.codec_backend == "on_the_fly":
@@ -104,6 +110,7 @@ class AeroRealtimeCodecIterableDataset(BaseIterableDataset):
                         f"{type(error).__name__}: {error}",
                         flush=True,
                     )
+                    self.cur_idx += 1
                     continue
             else:
                 shard_rel = row["tensor_shard"]
@@ -131,6 +138,7 @@ class AeroRealtimeCodecIterableDataset(BaseIterableDataset):
                     audio_waveform=waveform,
                     audio_sampling_rate=int(row.get("audio_sampling_rate") or 16000),
                 )
+            self.cur_idx += 1
             if packer is None:
                 yield sample
                 continue
@@ -155,10 +163,6 @@ class AeroRealtimeCodecIterableDataset(BaseIterableDataset):
     def _process_on_the_fly(self, row: Dict[str, Any], data_folder: str) -> Dict[str, Any]:
         import numpy as np
         from codec_video_prep import run_preinfer_memory
-
-        from lmms_engine.datasets.iterable.aero_realtime_iterable_dataset import (
-            AeroRealtimeIterableDataset,
-        )
 
         messages, messages_json = _messages(row)
         video_url, clip_start, clip_end = _video_request(messages, row.get("duration"))
@@ -218,10 +222,6 @@ class AeroRealtimeCodecIterableDataset(BaseIterableDataset):
 
     @staticmethod
     def _probe_video_duration(video_path: str) -> Optional[float]:
-        from lmms_engine.datasets.iterable.aero_realtime_iterable_dataset import (
-            AeroRealtimeIterableDataset,
-        )
-
         return AeroRealtimeIterableDataset._probe_video_duration(video_path)
 
 

@@ -211,6 +211,41 @@ def test_on_the_fly_skips_failed_rows(monkeypatch):
     assert list(dataset) == [{"id": "good"}]
 
 
+def test_iterable_dataset_restores_engine_state(monkeypatch):
+    from aero_realtime.dataset.aero_realtime_codec.iterable import AeroRealtimeCodecIterableDataset
+
+    config = type(
+        "Config",
+        (),
+        {
+            "shuffle": False,
+            "data_seed": 42,
+            "packing": False,
+        },
+    )()
+
+    def build_dataset():
+        dataset = AeroRealtimeCodecIterableDataset.__new__(AeroRealtimeCodecIterableDataset)
+        dataset.config = config
+        dataset.rows = [{"id": str(index)} for index in range(4)]
+        dataset.data_folders = [""] * len(dataset.rows)
+        dataset.codec_backend = "on_the_fly"
+        dataset.cur_idx = 0
+        dataset._resuming = False
+        monkeypatch.setattr(dataset, "_process_on_the_fly", lambda row, _: row)
+        return dataset
+
+    dataset = build_dataset()
+    iterator = iter(dataset)
+    assert next(iterator) == {"id": "0"}
+    assert next(iterator) == {"id": "1"}
+
+    resumed = build_dataset()
+    resumed.load_state_dict(dataset.state_dict())
+
+    assert list(resumed) == [{"id": "2"}, {"id": "3"}]
+
+
 def test_one_training_step_on_prepared_batch():
     """Build one real batch from the debug assets and run a training step."""
     _require_artifacts()
