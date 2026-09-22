@@ -163,6 +163,12 @@ bash scripts/eval/launch.sh
 
 See `scripts/eval/README.md` for sharding and hardware overrides.
 
+For a GPU-free smoke test of the sandbox runtime against a dummy
+OpenAI-compatible server, install the `eval` extra and see
+[`examples/eval/README.md`](examples/eval/README.md). Those commands require
+`HF_HOME` to point at the pre-extracted OVO videos under
+`$HF_HOME/ovobench/chunked_videos`.
+
 ## Citation
 
 If you find this work useful, please cite:

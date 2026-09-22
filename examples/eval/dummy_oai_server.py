@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import re
 import time
 import uuid
@@ -95,6 +96,7 @@ def _build_app(model: str, rules: ResponseRules) -> FastAPI:
 
     @app.post("/v1/chat/completions")
     async def chat_completions(request: ChatCompletionRequest) -> dict[str, Any]:
+        logging.warning("[dummy-oai] POST /v1/chat/completions model=%s", request.model)
         content = rules.resolve(_message_text(request.messages))
         prompt_tokens = sum(len(m.content) for m in request.messages if isinstance(m.content, str))
         completion_tokens = len(content)
