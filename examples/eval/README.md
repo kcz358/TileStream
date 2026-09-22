@@ -44,5 +44,18 @@ Under `--output-dir`:
 ## Scope
 
 This example exercises the runtime, HTTP backend, and result processing with a
-deterministic dummy server. Real Aero/vLLM execution through `AeroVLLMBackend`
-is deferred and documented separately.
+deterministic dummy server.
+
+`AeroVLLMBackend` (`aero_realtime.eval.backends.aero_vllm`) is implemented as a
+separate in-process backend that uses vLLM's `AsyncLLM`/`StreamingInput` APIs
+directly. Its vLLM imports are lazy, so importing `aero_realtime.eval` and using
+the OpenAI-compatible path never requires vLLM.
+
+### Deferred GPU validation
+
+Real Aero generation, memory behavior, throughput, and streaming correctness of
+`AeroVLLMBackend` are **unverified** in this milestone. The backend is
+implemented and covered by no-GPU structural tests only; it has not run on a
+GPU with real weights. GPU validation is deferred until GPU capacity is
+available.
+
