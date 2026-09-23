@@ -126,7 +126,11 @@ class OpenAICompatibleBackend(ModelBackend):
             "model": request.model or self._model,
             "messages": messages,
         }
-        body.update(request.generation)
+        generation = dict(request.generation)
+        until = generation.pop("until", None)
+        if until is not None:
+            generation["stop"] = until
+        body.update(generation)
         return body
 
     def _parse(self, request: ModelRequest, data: Any) -> ModelResponse:

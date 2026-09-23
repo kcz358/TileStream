@@ -1,0 +1,16 @@
+# @package eval_config.backend
+type: aero_vllm
+model_args:
+  model: null
+  tensor_parallel_size: 1
+  max_model_len: 8192
+  gpu_memory_utilization: 0.8
+  max_num_seqs: 1
+  enforce_eager: true
+  limit_mm_per_prompt:
+    video: 1
+    audio: 1
+  mm_processor_cache_gb: 0
+replicas:
+  - replica_id: aero-vllm-0
+    max_concurrency: 1

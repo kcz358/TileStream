@@ -14,16 +14,10 @@ Example::
       --limit 2 \\
       --output-dir results/ovobench-sandbox
 
-Tasks are loaded through LMMs-Eval, executed by ``OVOBenchTask`` sandboxes, and
+Tasks are loaded from the local YAML directory through LMMs-Eval, executed by ``OVOBenchTask`` sandboxes, and
 served by ``OpenAICompatibleBackend`` behind a ``PooledModelClient``. Sample
 results are written incrementally to ``samples.jsonl`` and the upstream OVO
 aggregation functions produce ``aggregate.json`` plus their own submission files.
-
-OVO's LMMs-Eval ``generation_kwargs`` include vLLM-style keys
-(``max_new_tokens``, ``do_sample``) that the OpenAI-compatible backend rejects by
-design so sampling configuration is never silently dropped. The runner performs
-an explicit, logged translation (``max_new_tokens`` -> ``max_tokens``; dropping
-``do_sample``) before executing; see :func:`_translate_generation_kwargs`.
 """
 
 from __future__ import annotations
@@ -52,9 +46,7 @@ from aero_realtime.eval.runtime.scheduler import RuntimeConfig, SandboxScheduler
 from aero_realtime.eval.tasks.ovobench import OVOBenchTask  # noqa: E402
 
 _HF_HOME_HINT = "/sn-post/kckczhang/.cache/huggingface"
-
-_DROPPED_GENERATION_KEYS = frozenset({"do_sample", "temperature_new"})
-_RENAMED_GENERATION_KEYS = {"max_new_tokens": "max_tokens"}
+_TASKS_DIR = _SRC / "aero_realtime" / "eval" / "tasks"
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -77,38 +69,10 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def _translate_generation_kwargs(generation: dict[str, Any], *, max_tokens: int | None) -> dict[str, Any]:
-    """Map OVO generation kwargs onto OpenAI-compatible kwargs.
-
-    ``max_new_tokens`` becomes ``max_tokens``; the vLLM-only ``do_sample`` and
-    ``temperature_new`` keys are dropped because OpenAI-compatible endpoints do
-    not accept them. The backend keeps rejecting the upstream keys, so the
-    translation is explicit here instead of being silently absorbed.
-    """
-    translated: dict[str, Any] = {}
-    dropped: list[str] = []
-    for key, value in generation.items():
-        if key in _DROPPED_GENERATION_KEYS:
-            dropped.append(key)
-        elif key in _RENAMED_GENERATION_KEYS:
-            translated[_RENAMED_GENERATION_KEYS[key]] = value
-        else:
-            translated[key] = value
-    if max_tokens is not None:
-        translated["max_tokens"] = max_tokens
-    if dropped:
-        print(f"[run_ovobench] dropped unsupported generation keys: {', '.join(sorted(dropped))}")
-    return translated
-
-
 def _prepare_task(task: OVOBenchTask, *, data_dir: str | None, max_tokens: int | None) -> None:
-    upstream = task.upstream_task
-    if data_dir is not None:
-        upstream.lmms_eval_specific_kwargs["data_dir"] = data_dir
-    upstream.config.generation_kwargs = _translate_generation_kwargs(
-        dict(upstream.config.generation_kwargs or {}),
-        max_tokens=max_tokens,
-    )
+    task.configure_sandbox(data_dir=data_dir)
+    if max_tokens is not None:
+        task.config.generation_kwargs["max_tokens"] = max_tokens
 
 
 def _aggregate(task: OVOBenchTask, payloads: list[dict[str, Any]], output_dir: str) -> dict[str, Any]:
@@ -141,7 +105,10 @@ async def _run_task(
     args: argparse.Namespace,
     task_manager: TaskManager,
 ) -> dict[str, Any]:
-    task = OVOBenchTask.from_task_name(task_name, model_name=args.model, task_manager=task_manager)
+    task = task_manager.load_task_or_group(task_name, task_type="chat")[task_name]
+    if not isinstance(task, OVOBenchTask):
+        raise TypeError(f"{task_name!r} did not resolve to OVOBenchTask")
+    task.configure_sandbox(model=args.model)
     _prepare_task(task, data_dir=args.data_dir, max_tokens=args.max_tokens)
 
     writer = SampleWriter(args.output_dir, task_name=task_name, file_name=f"{task_name}.samples.jsonl")
@@ -185,7 +152,7 @@ async def _main_async(args: argparse.Namespace) -> int:
         print(f"[run_ovobench] warning: HF_HOME is unset; OVO assets resolve under ~/.cache/huggingface. Set HF_HOME={_HF_HOME_HINT}")
 
     task_names = [name.strip() for name in args.tasks.split(",") if name.strip()]
-    task_manager = TaskManager()
+    task_manager = TaskManager(include_path=str(_TASKS_DIR), include_defaults=False)
 
     results: list[dict[str, Any]] = []
     for task_name in task_names:

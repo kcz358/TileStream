@@ -20,10 +20,16 @@ classifiers = [
 ]
 requires-python = ">=3.8"
 license = { text = "MIT" }
-# Base/training dependencies: the LMMs-Engine training stack and the shared
-# data/feature utilities it relies on. vLLM lives in the `inference` extra so
-# that a training-only environment never pulls the serving stack.
-dependencies = [
+# No mandatory runtime dependencies: the training stack and the evaluation
+# stack are split into the `train` and `eval` extras so that either can be
+# installed on its own without pulling the other.
+dependencies = []
+
+[project.optional-dependencies]
+# Training stack: the LMMs-Engine training dependencies and the shared
+# data/feature utilities it relies on. Install with
+# `pip install -e ".[train]"`.
+train = [
     "decord",
     "flash-linear-attention>=0.5.2,<0.6",
     "librosa",
@@ -32,12 +38,13 @@ dependencies = [
     "transformers==5.8.1",
 ]
 
-[project.optional-dependencies]
-# Serving stack for the realtime demo and benchmark scripts (vLLM + the
-# vllm-omni Aero path). Install with `pip install "aero-realtime[inference]"`.
-inference = [
-    "vllm==0.19.0",
-    "vllm-omni @ git+https://github.com/kcz358/vllm-omni.git@integrate-aero-realtime",
+# Evaluation stack: LMMs-Eval for task configuration, datasets, scoring and
+# aggregation, plus the Aero vLLM fork used by the native backend. Install with
+# `pip install -e ".[eval]"`.
+eval = [
+    "hydra-core",
+    "lmms-eval[core] @ git+https://github.com/EvolvingLMMs-Lab/lmms-eval.git@main",
+    "vllm @ git+https://github.com/kcz358/vllm.git@feat/aero-realtime",
 ]
 
 # Note: the streaming Qwen3-TTS package is intentionally NOT listed here. It must
@@ -50,6 +57,13 @@ where = ["src"]
 include = ["*"]
 exclude = [
     "test"
+]
+
+[tool.setuptools.package-data]
+aero_realtime = [
+    "configs/*.yaml",
+    "configs/backend/*.yaml",
+    "configs/task/*.yaml",
 ]
 
 [tool.wheel]

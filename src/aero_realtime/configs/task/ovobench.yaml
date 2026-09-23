@@ -1,0 +1,10 @@
+# @package eval_config.task
+names:
+  - ovo_realtime
+  - ovo_backward
+  - ovo_forward
+limit: null
+offset: 0
+sandbox:
+  data_dir: null
+generation_kwargs: {}
