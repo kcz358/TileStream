@@ -25,6 +25,7 @@ lmms_eval_specific_kwargs:
     sandbox:
       model: dummy-streamarena
       language: en
+      archive_dir: null
       max_tool_rounds: 3
 
 metadata:

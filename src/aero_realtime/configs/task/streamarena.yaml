@@ -7,7 +7,12 @@ names:
 limit: null
 offset: 0
 sandbox:
+  # Extraction cache root for lazily unpacked videos and generated clips.
+  # Defaults to $HF_HOME/streamarena when null.
   data_dir: null
+  # Optional local directory of `<video_id>.tar` archives. When set, media is
+  # read from here instead of the pinned Hugging Face snapshot.
+  archive_dir: null
 generation_kwargs: {}
 
 # Post-sandbox result processor. The StreamArena Pro timing gate already runs

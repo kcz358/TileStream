@@ -163,11 +163,16 @@ def _default_cache_root() -> str:
 
 
 def _normalize_qtype(raw: Any) -> str | None:
+    """Map a released public label or legacy code to ``RTP/HR/Tool/Pro``.
+
+    Mirrors ``streamarena.data.normalize_type``, which accepts the public labels
+    and the legacy lowercase codes ``a``/``b``/``d``/``e``.
+    """
     text = str(raw or "").strip()
     if not text:
         return None
-    for public in QTYPE_CODE:
-        if text.lower() == public.lower():
+    for public, code in QTYPE_CODE.items():
+        if text.lower() == public.lower() or text.lower() == code:
             return public
     return None
 
@@ -302,7 +307,10 @@ class StreamArenaTask(SandboxTask):
                 or self.lmms_eval_specific_kwargs.get("data_dir")
                 or _default_cache_root()
             )
-            self._media = StreamArenaMedia(cache_root=cache_dir)
+            archive_dir = self._sandbox_config.get("archive_dir") or self.lmms_eval_specific_kwargs.get(
+                "archive_dir"
+            )
+            self._media = StreamArenaMedia(cache_root=cache_dir, archive_root=archive_dir)
         return self._media
 
     def configure_sandbox(
@@ -310,11 +318,15 @@ class StreamArenaTask(SandboxTask):
         *,
         model: str | None = None,
         data_dir: str | None = None,
+        archive_dir: str | None = None,
     ) -> None:
         if model is not None:
             self._sandbox_config["model"] = model
         if data_dir is not None:
             self.lmms_eval_specific_kwargs["data_dir"] = data_dir
+            self._media = None
+        if archive_dir is not None:
+            self._sandbox_config["archive_dir"] = archive_dir
             self._media = None
 
     def _option(self, key: str, default: Any) -> Any:
@@ -418,7 +430,7 @@ class StreamArenaTask(SandboxTask):
             record.update(
                 {
                     "answer_time_sec": None if ref_sec is None else float(ref_sec),
-                    "answer_time_str": fmt_seconds(ref_sec),
+                    "answer_time_str": None if ref_sec is None else fmt_seconds(ref_sec),
                     "e_missed": bool(turn.get("missed", not proactive_msgs)),
                     "e_ack_text": "",
                     "e_proactive_msgs": proactive_msgs,
@@ -758,26 +770,38 @@ def streamarena_score(items: list[Any], args=None) -> dict[str, Any]:
         elif isinstance(item, dict):
             records.append(item)
     total = len(records)
-    score_sum = sum(float(record.get("judge_score") or 0.0) for record in records)
+    # Gated records already carry a deterministic 0; accepted records carry a
+    # 0/1 judge score once judged. ``judge_score is None`` can only survive when
+    # no semantic judge was configured, so those samples must not enter the
+    # accuracy denominator.
+    scored = [record for record in records if record.get("judge_score") is not None]
+    score_sum = sum(float(record.get("judge_score") or 0.0) for record in scored)
     failed = sum(1 for record in records if record.get("gate"))
-    unjudged = sum(1 for record in records if not record.get("gate") and record.get("judge_score") is None)
+    unjudged = total - len(scored)
     by_qtype: dict[str, dict[str, Any]] = {}
     for record in records:
-        bucket = by_qtype.setdefault(str(record.get("qtype_public")), {"total": 0, "score": 0.0})
+        bucket = by_qtype.setdefault(
+            str(record.get("qtype_public")), {"total": 0, "scored": 0, "score": 0.0}
+        )
         bucket["total"] += 1
-        bucket["score"] += float(record.get("judge_score") or 0.0)
+        if record.get("judge_score") is not None:
+            bucket["scored"] += 1
+            bucket["score"] += float(record.get("judge_score") or 0.0)
     for bucket in by_qtype.values():
-        bucket["accuracy"] = bucket["score"] / bucket["total"] if bucket["total"] else 0.0
-    # Released judge denominator includes failures (they score 0). ``unjudged``
-    # accepted samples only appear when no judge backend is configured.
-    return {
+        bucket["accuracy"] = bucket["score"] / bucket["scored"] if bucket["scored"] else None
+    result: dict[str, Any] = {
         "total": total,
+        "scored": len(scored),
         "failed": failed,
         "unjudged": unjudged,
         "score": score_sum,
-        "accuracy": score_sum / total if total else 0.0,
         "by_qtype": by_qtype,
     }
+    # Accuracy is over judged samples only; when nothing was judged it is
+    # omitted rather than reported as 0.
+    if scored:
+        result["accuracy"] = score_sum / len(scored)
+    return result
 
 
 def streamarena_filter_rtp(dataset):

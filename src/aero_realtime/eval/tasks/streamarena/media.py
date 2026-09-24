@@ -79,15 +79,33 @@ def _download_archive(video_id: str) -> str:
 
 
 class StreamArenaMedia:
-    """Resolve and cache StreamArena videos and prefix clips."""
+    """Resolve and cache StreamArena videos and prefix clips.
 
-    def __init__(self, *, cache_root: str | os.PathLike[str], snapshot_root: str | None = None) -> None:
+    ``archive_root`` is an optional user-provided directory holding local
+    ``<video_id>.tar`` archives; when set it is preferred over the Hugging Face
+    snapshot. ``snapshot_root`` remains an explicit alternative that points at
+    a directory containing a ``videos/`` subdirectory, used by tests. When
+    neither is set, exactly one tar is fetched from the pinned HF revision.
+    """
+
+    def __init__(
+        self,
+        *,
+        cache_root: str | os.PathLike[str],
+        snapshot_root: str | None = None,
+        archive_root: str | os.PathLike[str] | None = None,
+    ) -> None:
         self._cache_root = Path(cache_root)
         self._snapshot_root = snapshot_root
+        self._archive_root = None if archive_root is None else Path(archive_root)
 
     @property
     def cache_root(self) -> Path:
         return self._cache_root
+
+    @property
+    def archive_root(self) -> Path | None:
+        return self._archive_root
 
     @property
     def snapshot_root(self) -> str | None:
@@ -96,9 +114,12 @@ class StreamArenaMedia:
     def archive_path(self, video_id: str) -> str:
         """Resolve ``videos/<video_id>.tar``, fetching only that archive.
 
-        When an explicit snapshot root is configured the archive is read from
-        it directly; otherwise exactly one tar is downloaded, never the repo.
+        A local ``archive_root`` wins; then an explicit ``snapshot_root``; then
+        exactly one tar is downloaded from the pinned HF revision, never the
+        whole repository.
         """
+        if self._archive_root is not None:
+            return str(self._archive_root / f"{video_id}.tar")
         if self._snapshot_root is not None:
             return os.path.join(self._snapshot_root, "videos", f"{video_id}.tar")
         return _download_archive(video_id)
@@ -111,7 +132,12 @@ class StreamArenaMedia:
 
         archive = self.archive_path(video_id)
         if not os.path.isfile(archive):
-            raise FileNotFoundError(f"StreamArena video archive not found: {archive}")
+            hint = (
+                f" (archive_dir={self._archive_root})"
+                if self._archive_root is not None
+                else ""
+            )
+            raise FileNotFoundError(f"StreamArena video archive not found: {archive}{hint}")
 
         target.parent.mkdir(parents=True, exist_ok=True)
         with FileLock(str(target) + ".lock"):

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -93,10 +94,12 @@ async def _run_task(
     model = backend_config["model_args"]["model"]
     configure = getattr(task, "configure_sandbox", None)
     if callable(configure):
-        configure(
-            model=model,
-            data_dir=(task_config.get("sandbox") or {}).get("data_dir"),
-        )
+        sandbox_block = task_config.get("sandbox") or {}
+        supported = set(inspect.signature(configure).parameters)
+        configure_kwargs: dict[str, Any] = {"model": model, "data_dir": sandbox_block.get("data_dir")}
+        if "archive_dir" in supported:
+            configure_kwargs["archive_dir"] = sandbox_block.get("archive_dir")
+        configure(**configure_kwargs)
     if task.config.generation_kwargs is None:
         task.config.generation_kwargs = {}
     task.config.generation_kwargs.update(task_config.get("generation_kwargs") or {})

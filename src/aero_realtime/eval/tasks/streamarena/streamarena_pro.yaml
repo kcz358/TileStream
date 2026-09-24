@@ -25,6 +25,7 @@ lmms_eval_specific_kwargs:
     sandbox:
       model: dummy-streamarena
       language: en
+      archive_dir: null
       proactive_warmup: 2
       proactive_interval: 1
       proactive_window: 30
