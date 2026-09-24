@@ -7,19 +7,26 @@ names:
 limit: null
 offset: 0
 sandbox:
+  # Extraction cache root for lazily unpacked videos and generated clips.
+  # Defaults to $HF_HOME/proactive_video_qa when null.
   data_dir: null
+  # Optional local directory of `<domain>/videos.zip` archives. When set, media
+  # is read from here instead of the pinned Hugging Face snapshot.
+  archive_dir: null
 generation_kwargs: {}
 
-# Optional post-sandbox result processor (semantic judge phase).
-# result_processor:
-#   factory: package.module.factory
-#   backend:
-#     type: openai_compatible
-#     model_args: {model: judge-model}
-#     replicas:
-#       - replica_id: judge-0
-#         base_url: http://127.0.0.1:8000/v1
-#         api_key: null
-#         max_concurrency: 8
-#   args: {}
-result_processor: null
+# Post-sandbox result processor: builds the official judge work items, calls a
+# separate OpenAI-compatible judge backend, and computes PAUC with the released
+# defaults. Without a `backend` block, PAUC is reported with zero judged videos
+# rather than a floor value. Add a `backend` block to enable judging.
+result_processor:
+  factory: aero_realtime.eval.tasks.proactive_video_qa.sandbox.ProactiveVideoQAResultProcessor
+  # backend:
+  #   type: openai_compatible
+  #   model_args: {model: judge-model}
+  #   replicas:
+  #     - replica_id: judge-0
+  #       base_url: http://127.0.0.1:8000/v1
+  #       api_key: null
+  #       max_concurrency: 8
+  args: {}

@@ -1,0 +1,6 @@
+group: proactive_video_qa
+task:
+  - proactive_video_qa_web
+  - proactive_video_qa_ego
+  - proactive_video_qa_tv
+  - proactive_video_qa_vad
