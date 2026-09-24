@@ -19,6 +19,7 @@ interaction during result processing.
 from __future__ import annotations
 
 import ast
+import asyncio
 import copy
 import os
 import re
@@ -271,7 +272,9 @@ class StreamingBenchTask(SandboxTask):
         ground_truth_time = parse_timestamp(doc["ground_truth_time_stamp"])
         tolerance = int(self._option("timing_tolerance", 2))
         time_correct = isinstance(last_time, (int, float)) and abs(last_time - ground_truth_time) <= tolerance
-        answer_correct = str(doc.get("ground_truth_output", "")) in str(last_answer)
+        # Official count.py only credits the answer inside the timing branch, so
+        # answer_accuracy can never exceed time_accuracy.
+        answer_correct = time_correct and str(doc.get("ground_truth_output", "")) in str(last_answer)
         return {
             "question_id": doc["question_id"],
             "task_type": doc["task_type"],
@@ -347,7 +350,7 @@ class StreamingBenchSandbox(BaseSandbox):
         if self.kind == "sqa":
             self._group = self._task._sqa_group(self.spec.doc_id)
             doc = dataset[self._group[0]]
-        self._video_path = self._task.media.video_path(doc["question_id"])
+        self._video_path = await asyncio.to_thread(self._task.media.video_path, doc["question_id"])
         if self.kind == "proactive":
             self._start_time = parse_timestamp(doc["time_stamp"])
             ground_truth_time = parse_timestamp(doc["ground_truth_time_stamp"])
@@ -370,44 +373,47 @@ class StreamingBenchSandbox(BaseSandbox):
             metadata={"kind": self.kind},
         )
 
+    async def _clip(self, start: int | float, end: int | float) -> str:
+        return await asyncio.to_thread(self._task.media.clip, self._video_path, start, end)
+
     async def _next_request(self) -> ModelRequest | None:
         if self.kind == "proactive":
-            return self._proactive_request()
+            return await self._proactive_request()
         if self.kind == "sqa":
-            return self._sqa_request()
-        return self._ordinary_request()
+            return await self._sqa_request()
+        return await self._ordinary_request()
 
-    def _ordinary_request(self) -> ModelRequest | None:
+    async def _ordinary_request(self) -> ModelRequest | None:
         if self._responded:
             return None
         doc = self._task.dataset[self.spec.split][self.spec.doc_id]
         timestamp = parse_timestamp(doc["time_stamp"])
         context_time = int(self._task._option("context_time", -1))
         time_start = max(0, timestamp - context_time) if context_time > 0 else 0
-        clip = self._task.media.clip(self._video_path, time_start, timestamp)
+        clip = await self._clip(time_start, timestamp)
         prompt = _mcq_prompt(doc["question"], _coerce_options(doc.get("options")))
         return self._request(clip, prompt)
 
-    def _sqa_request(self) -> ModelRequest | None:
+    async def _sqa_request(self) -> ModelRequest | None:
         if self._position >= len(self._group):
             return None
         doc = self._task.dataset[self.spec.split][self._group[self._position]]
         timestamp = parse_timestamp(doc["time_stamp"])
         context_time = int(self._task._option("context_time", -1))
         time_start = max(0, timestamp - context_time) if context_time > 0 else 0
-        clip = self._task.media.clip(self._video_path, time_start, timestamp)
+        clip = await self._clip(time_start, timestamp)
         options = _format_options(_coerce_options(doc.get("options")))
         prompt = SQA_TEMPLATE.format(self._context, doc["question"], *options) if options else MCQ_WITHOUT_OPTIONS_TEMPLATE.format(doc["question"])
         return self._request(clip, prompt)
 
-    def _proactive_request(self) -> ModelRequest | None:
+    async def _proactive_request(self) -> ModelRequest | None:
         doc = self._task.dataset[self.spec.split][self.spec.doc_id]
         if self._phase == "answer":
-            clip = self._task.media.clip(self._video_path, self._start_time, self._current_time)
+            clip = await self._clip(self._start_time, self._current_time)
             return self._request(clip, PROACTIVE_TEMPLATE.format(doc["question"]))
         if self._current_time > self._max_time:
             return None
-        clip = self._task.media.clip(self._video_path, self._start_time, self._current_time)
+        clip = await self._clip(self._start_time, self._current_time)
         query = (
             f'{doc["question"]} Is it the right time to output '
             f'"{doc["ground_truth_output"]}"? You can only answer yes or no.'
@@ -427,7 +433,6 @@ class StreamingBenchSandbox(BaseSandbox):
             self._apply_ordinary(text)
 
     def _apply_ordinary(self, text: str) -> None:
-        self._prompt = text
         self._responses = [text]
         self._responded = True
 
@@ -571,7 +576,8 @@ def streamingbench_proactive_acc(items: list[Any], args=None) -> dict[str, Any]:
     records = [item for item in items if isinstance(item, dict)]
     total = len(records)
     time_correct = sum(1 for record in records if record.get("time_correct"))
-    answer_correct = sum(1 for record in records if record.get("answer_correct"))
+    # Re-apply the official timing gate so answer_accuracy <= time_accuracy.
+    answer_correct = sum(1 for record in records if record.get("time_correct") and record.get("answer_correct"))
     return {
         "total": total,
         "time_correct": time_correct,

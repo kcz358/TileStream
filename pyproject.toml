@@ -42,6 +42,7 @@ train = [
 # aggregation, plus the Aero vLLM fork used by the native backend. Install with
 # `pip install -e ".[eval]"`.
 eval = [
+    "filelock",
     "hydra-core",
     "lmms-eval[core] @ git+https://github.com/EvolvingLMMs-Lab/lmms-eval.git@main",
     "vllm @ git+https://github.com/kcz358/vllm.git@feat/aero-realtime",
