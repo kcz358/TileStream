@@ -50,20 +50,6 @@ CHAT_CAPABILITY = "chat"
 STREAM_CAPABILITY = "stream"
 DEFAULT_CAPABILITIES = frozenset({CHAT_CAPABILITY, STREAM_CAPABILITY})
 
-_ENGINE_ARG_KEYS = frozenset(
-    {
-        "model",
-        "tensor_parallel_size",
-        "max_model_len",
-        "gpu_memory_utilization",
-        "limit_mm_per_prompt",
-        "enforce_eager",
-        "mm_processor_cache_gb",
-        "max_num_seqs",
-        "enable_mm_embeds",
-    }
-)
-
 _CODEC_VARIANT = "codec"
 
 
@@ -219,11 +205,6 @@ def _merge_engine_args(model: str, engine_args: dict[str, Any] | None) -> dict[s
         "mm_processor_cache_gb": 0,
     }
     if engine_args:
-        unknown = set(engine_args) - _ENGINE_ARG_KEYS
-        if unknown:
-            raise ValueError(
-                "unsupported engine_args: " + ", ".join(sorted(unknown))
-            )
         merged.update(engine_args)
     return merged
 

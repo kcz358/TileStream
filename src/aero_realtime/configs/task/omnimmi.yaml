@@ -1,0 +1,13 @@
+# @package eval_config.task
+names:
+  - action_prediction
+  - dynamic_state_grounding
+  - multiturn_dependency_reasoning
+  - speaker_identification
+  - proactive_alerting
+  - proactive_turntaking
+limit: null
+offset: 0
+sandbox:
+  data_dir: null
+generation_kwargs: {}

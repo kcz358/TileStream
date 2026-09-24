@@ -64,6 +64,7 @@ aero_realtime = [
     "configs/*.yaml",
     "configs/backend/*.yaml",
     "configs/task/*.yaml",
+    "eval/tasks/*/*.yaml",
 ]
 
 [tool.wheel]

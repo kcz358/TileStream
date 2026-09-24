@@ -1,0 +1,11 @@
+# @package eval_config.task
+names:
+  - streamarena_rtp
+  - streamarena_hr
+  - streamarena_tool
+  - streamarena_pro
+limit: null
+offset: 0
+sandbox:
+  data_dir: null
+generation_kwargs: {}

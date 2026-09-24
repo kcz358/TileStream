@@ -14,13 +14,13 @@ from lmms_eval.tasks import TaskManager
 from omegaconf import DictConfig
 
 from aero_realtime.eval.api.sandbox import SandboxResult, SandboxSpec, SandboxState
+from aero_realtime.eval.api.task import SandboxTask
 from aero_realtime.eval.backends.aero_vllm import AeroVLLMBackend
 from aero_realtime.eval.backends.openai_compatible import OpenAICompatibleBackend
 from aero_realtime.eval.clients.pooled import BackendReplica, PooledModelClient
 from aero_realtime.eval.config import resolved_eval_config, write_runtime_config
 from aero_realtime.eval.runtime.output import SampleWriter, write_aggregate
 from aero_realtime.eval.runtime.scheduler import RuntimeConfig, SandboxScheduler
-from aero_realtime.eval.tasks.ovobench import OVOBenchTask
 
 _TASKS_DIR = Path(__file__).resolve().parent / "tasks"
 
@@ -65,7 +65,7 @@ def _build_client(config: dict[str, Any]) -> PooledModelClient:
 
 
 def _aggregate(
-    task: OVOBenchTask,
+    task: SandboxTask,
     payloads: list[dict[str, Any]],
     output_dir: str,
 ) -> dict[str, Any]:
@@ -84,16 +84,20 @@ async def _run_task(
     task_manager: TaskManager,
 ) -> dict[str, Any]:
     task = task_manager.load_task_or_group(task_name, task_type="chat")[task_name]
-    if not isinstance(task, OVOBenchTask):
+    if not isinstance(task, SandboxTask):
         raise TypeError(f"{task_name!r} did not resolve to a sandbox task")
 
     backend_config = config["backend"]
     task_config = config["task"]
     model = backend_config["model_args"]["model"]
-    task.configure_sandbox(
-        model=model,
-        data_dir=(task_config.get("sandbox") or {}).get("data_dir"),
-    )
+    configure = getattr(task, "configure_sandbox", None)
+    if callable(configure):
+        configure(
+            model=model,
+            data_dir=(task_config.get("sandbox") or {}).get("data_dir"),
+        )
+    if task.config.generation_kwargs is None:
+        task.config.generation_kwargs = {}
     task.config.generation_kwargs.update(task_config.get("generation_kwargs") or {})
 
     output_config = config["output"]
