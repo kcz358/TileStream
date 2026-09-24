@@ -370,10 +370,11 @@ class ProactiveVideoQAResultProcessor(ResultProcessor):
             for payload in payloads
             if payload.get(PROACTIVE_VIDEO_QA_METRIC, {}).get("judged")
         ]
+        pauc = stat_metric(judged) if judged else None
         for payload in payloads:
             record = payload.get(PROACTIVE_VIDEO_QA_METRIC)
             if record is not None:
-                record["pauc"] = stat_metric(judged) if judged else None
+                record["pauc"] = dict(pauc) if pauc is not None else None
         return payloads
 
     async def _judge_record(self, record: dict[str, Any]) -> dict[str, Any]:

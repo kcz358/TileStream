@@ -202,17 +202,6 @@ def area_under_line_ratio(
     return area / max_area
 
 
-def turn_auc(turn: JudgeTurn, max_score: int = PAUC_MAX_SCORE, start_score: float = PAUC_START_SCORE) -> float:
-    """Official ``stat_metric`` value for one turn."""
-    if not len(turn.judge_scores):
-        return start_score / max_score
-    points = [
-        [float(key) - turn.reply_timespan[0], val] for key, val in turn.judge_scores.items()
-    ]
-    max_x = turn.reply_timespan[1] - turn.reply_timespan[0]
-    return area_under_line_ratio(points, max_x, max_score, PAUC_OMEGA, start_score)
-
-
 def stat_metric(
     examples: list[dict[str, Any]],
     omega: float = PAUC_OMEGA,
@@ -261,5 +250,4 @@ __all__ = [
     "cleanup_late_lower_scores",
     "parse_judge_score",
     "stat_metric",
-    "turn_auc",
 ]
