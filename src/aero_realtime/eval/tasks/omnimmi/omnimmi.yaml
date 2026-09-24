@@ -1,0 +1,8 @@
+group: omnimmi
+task:
+  - action_prediction
+  - dynamic_state_grounding
+  - multiturn_dependency_reasoning
+  - speaker_identification
+  - proactive_alerting
+  - proactive_turntaking

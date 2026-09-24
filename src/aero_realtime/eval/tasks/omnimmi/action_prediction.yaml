@@ -1,0 +1,38 @@
+# The released repository exposes a plain JSON list rather than a
+# datasets-loadable configuration, so OmniMMITask reads
+# `action_prediction.json` directly from the pinned snapshot (see
+# tasks/omnimmi/media.py). `dataset_path`/`dataset_name` document provenance.
+dataset_path: bigai-nlco/OmniMMI
+dataset_name: action_prediction
+class: !function aero_realtime.eval.tasks.omnimmi.sandbox.OmniMMITask
+task: action_prediction
+test_split: test
+output_type: generate_until
+doc_to_text: !function aero_realtime.eval.tasks.omnimmi.sandbox.omnimmi_doc_to_text
+doc_to_visual: !function aero_realtime.eval.tasks.omnimmi.sandbox.omnimmi_doc_to_visual
+doc_to_target: !function aero_realtime.eval.tasks.omnimmi.sandbox.omnimmi_doc_to_target
+process_results: !function aero_realtime.eval.tasks.omnimmi.sandbox.omnimmi_process_results
+
+generation_kwargs:
+  max_tokens: 128
+  temperature: 0
+
+metric_list:
+  - metric: omnimmi_qa
+    aggregation: !function aero_realtime.eval.tasks.omnimmi.sandbox.omnimmi_qa_acc
+    higher_is_better: true
+
+lmms_eval_specific_kwargs:
+  default:
+    # Extraction cache root for generated clips; defaults to
+    # $HF_HOME/omnimmi when null.
+    data_dir: null
+    sandbox:
+      model: dummy-omnimmi
+      # Action prediction media lives under the official `videos/` directory.
+      media_dir: videos
+      frame_fps: 1
+      query_margin_frames: 5
+
+metadata:
+  version: 0.0

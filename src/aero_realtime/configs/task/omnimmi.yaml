@@ -9,19 +9,27 @@ names:
 limit: null
 offset: 0
 sandbox:
+  # Cache root for generated prefix clips. Defaults to $HF_HOME/omnimmi when
+  # null.
   data_dir: null
+  # Optional local directory containing the released `clips/` and `videos/`
+  # subdirectories. When set, media is read from here instead of the pinned
+  # Hugging Face snapshot.
+  archive_dir: null
 generation_kwargs: {}
 
-# Optional post-sandbox result processor (semantic judge phase).
-# result_processor:
-#   factory: package.module.factory
-#   backend:
-#     type: openai_compatible
-#     model_args: {model: judge-model}
-#     replicas:
-#       - replica_id: judge-0
-#         base_url: http://127.0.0.1:8000/v1
-#         api_key: null
-#         max_concurrency: 8
-#   args: {}
-result_processor: null
+# Optional post-sandbox semantic judge for the AP/SI/MD/SG question-answering
+# subtasks. PA and PT are scored deterministically by process_sandbox_result and
+# never enter a judge. Without a `backend` block, unjudged QA records are
+# excluded from the aggregate accuracy rather than scored as zero.
+result_processor:
+  factory: aero_realtime.eval.tasks.omnimmi.sandbox.OmniMMIResultProcessor
+  # backend:
+  #   type: openai_compatible
+  #   model_args: {model: judge-model}
+  #   replicas:
+  #     - replica_id: judge-0
+  #       base_url: http://127.0.0.1:8000/v1
+  #       api_key: null
+  #       max_concurrency: 8
+  args: {}
