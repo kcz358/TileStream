@@ -1,0 +1,7 @@
+group: streamingbench
+task:
+  - real_time_visual_understanding
+  - sequential_question_answering
+  - contextual_understanding
+  - omni_source_understanding
+  - proactive_output
