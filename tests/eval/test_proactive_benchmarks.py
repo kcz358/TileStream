@@ -139,6 +139,19 @@ def _texts(body: dict[str, Any]) -> str:
     return "\n".join(parts)
 
 
+def _media_urls(body: dict[str, Any]) -> list[str]:
+    """Return the ordered media URLs a tested-model request exposes."""
+    urls: list[str] = []
+    for message in body.get("messages", []):
+        content = message.get("content")
+        if not isinstance(content, list):
+            continue
+        for part in content:
+            if part.get("type") != "text" and "url" in part:
+                urls.append(str(part["url"]))
+    return urls
+
+
 def _patch_download(monkeypatch: pytest.MonkeyPatch, task_type: type, rows: list[dict[str, Any]]) -> None:
     """Replace a task's ``download`` with an in-memory single-split dataset."""
 
@@ -290,9 +303,15 @@ def test_streamingbench_proactive_polling_then_answer(monkeypatch: pytest.Monkey
     assert len(clips) == 5
     assert clips == [(2, 3), (2, 4), (2, 5), (2, 6), (2, 6)]
     assert [_texts(body).count("Is it the right time to output") for body in server.requests] == [1, 1, 1, 1, 0]
-    assert server.requests[-1]["messages"][0]["content"][-1]["text"] == (
-        'You are an advanced image question-answering AI assistant. You have been provided with images and a question related to the images. Your task is to carefully analyze the images and provide the answer to the question. You need to carefully confirm whether the images content meet the conditions of the question, and then output the correct content.\n\nQuestion: Is the alarm ringing?\n\nThe answer is:\n'
-    )
+    # The poll requests follow the official yes/no protocol and the answer
+    # request carries the plain question without the yes/no trigger clause.
+    for body in server.requests[:4]:
+        assert "You can only answer yes or no." in _texts(body)
+    assert "You can only answer yes or no." not in _texts(server.requests[-1])
+    assert "Question: Is the alarm ringing?" in _texts(server.requests[-1])
+    # Each request exposes the clip built for its simulated time.
+    assert _media_urls(server.requests[0]) == ["/clip/2_3.mp4"]
+    assert _media_urls(server.requests[-1]) == ["/clip/2_6.mp4"]
 
     raw = samples[0]
     assert raw.metrics["streamingbench_proactive"]["answered"] == 6
@@ -555,6 +574,18 @@ def test_omnimmi_proactive_alerting_streams_and_records_times(monkeypatch: pytes
 
     assert (outcome.completed, outcome.failed) == (1, 0)
     assert server.count > 1
+    # Every poll exposes the growing streamed prefix at the sandbox's cadence,
+    # and never a full-video clip.
+    assert _media_urls(server.requests[0]) == ["/prefix/1.mp4"]
+    assert _media_urls(server.requests[-1]) == [f"/prefix/{server.count}.mp4"]
+    assert [_media_urls(body) for body in server.requests] == [
+        [f"/prefix/{second}.mp4"] for second in range(1, server.count + 1)
+    ]
+    # The proactive question is visible, but the ground-truth answer interval
+    # (the alert target) never leaks into any tested-model request.
+    assert all("Alert me when the car arrives" in _texts(body) for body in server.requests)
+    assert all("[2.0, 4.0]" not in _texts(body) for body in server.requests)
+
     record = samples[0].metrics["omnimmi_proactive_alerting"]
     assert record["kind"] == "pa"
     assert record["answer"] == [2.0, 4.0]
@@ -593,8 +624,18 @@ def test_omnimmi_proactive_turntaking_refrains_from_turn(monkeypatch: pytest.Mon
     assert (outcome.completed, outcome.failed) == (1, 0)
     # PT is a single decision request: the model must refrain from taking a turn.
     assert server.count == 1
+    # The intended late-video request exposes only the prefix up to the query
+    # point (duration 8 - query_margin_frames(5)/frame_fps(1) = 3s) and carries
+    # the released conversation with both human and assistant turns.
+    assert _media_urls(server.requests[0]) == ["/clip/0_3.mp4"]
+    request_text = _texts(server.requests[0])
+    assert "Hello" in request_text
+    assert "Hi, how can I help?" in request_text
+    assert request_text.index("Hello") < request_text.index("Hi, how can I help?")
+
     record = samples[0].metrics["omnimmi_proactive_turntaking"]
     assert record["kind"] == "pt"
+    # Silence / no-turn is the success decision the PT scorer credits.
     assert record["pred"] == "<2>"
     assert record["conversation"] == [{"user": "Hello", "assistant": "Hi, how can I help?"}]
     aggregated = task.aggregation()["omnimmi_proactive_turntaking"]([record], args=None)
@@ -642,21 +683,22 @@ def test_ovobench_forward_multi_round(monkeypatch: pytest.MonkeyPatch, tmp_path:
 
 
 class _ProbeSandbox(BaseSandbox):
+    """Emits a configurable number of sequential rounds, one request at a time."""
+
     def __init__(self, spec: SandboxSpec, task: _ProbeTask) -> None:
         super().__init__(spec)
         self._task = task
-        self._sent = False
-        self._finished = False
+        self._round = 0
 
     async def _prepare(self) -> None:
         self._task.prepared.append(self.sandbox_id)
 
     async def _next_request(self) -> ModelRequest | None:
-        if self._sent:
+        if self._round >= self._task.rounds:
             return None
-        self._sent = True
+        self._round += 1
         return ModelRequest(
-            request_id=f"{self.sandbox_id}:0",
+            request_id=f"{self.sandbox_id}:{self._round}",
             sandbox_id=self.sandbox_id,
             model="probe",
             payload={"messages": []},
@@ -664,18 +706,19 @@ class _ProbeSandbox(BaseSandbox):
         )
 
     async def _apply_response(self, response: ModelResponse) -> None:
-        self._finished = True
+        return None
 
     def _done(self) -> bool:
-        return self._finished
+        return self._round >= self._task.rounds
 
     def _result(self) -> SandboxResult:
         return SandboxResult(output="ok")
 
 
 class _ProbeTask:
-    def __init__(self, count: int) -> None:
+    def __init__(self, count: int, *, rounds: int = 2) -> None:
         self._count = count
+        self.rounds = rounds
         self.prepared: list[str] = []
 
     async def create_sandbox(self, spec: SandboxSpec) -> _ProbeSandbox:
@@ -687,6 +730,14 @@ class _ProbeTask:
 
 
 class _GatedClient(ModelClient):
+    """Blocks each request until released and detects concurrent duplicates.
+
+    ``duplicate`` becomes True the moment the same ``sandbox_id`` is observed in
+    two simultaneously outstanding requests, so it is a real overlap detector.
+    ``outstanding`` exposes the current number of in-flight requests for the
+    positive-control test.
+    """
+
     def __init__(self, gate: int) -> None:
         self._gate = gate
         self.entered = asyncio.Event()
@@ -695,8 +746,14 @@ class _GatedClient(ModelClient):
         self.max_concurrent = 0
         self._in_flight: set[str] = set()
         self.duplicate = False
+        self.per_sandbox: dict[str, int] = {}
+
+    @property
+    def outstanding(self) -> int:
+        return len(self._in_flight)
 
     async def execute(self, request: ModelRequest) -> ModelResponse:
+        self.per_sandbox[request.sandbox_id] = self.per_sandbox.get(request.sandbox_id, 0) + 1
         if request.sandbox_id in self._in_flight:
             self.duplicate = True
         self._in_flight.add(request.sandbox_id)
@@ -759,23 +816,61 @@ def test_scheduler_backend_concurrency_exceeds_prepare_workers() -> None:
 
 
 def test_scheduler_never_has_two_outstanding_requests_per_sandbox() -> None:
-    async def scenario() -> _GatedClient:
-        task = _ProbeTask(4)
-        client = _GatedClient(gate=2)
+    async def scenario() -> tuple[_GatedClient, int, Any]:
+        task = _ProbeTask(4, rounds=2)
+        client = _GatedClient(gate=4)
         scheduler = SandboxScheduler(
             task,
             client,
-            RuntimeConfig(prepare_workers=2, max_prepared_sandboxes=4, max_ready_requests=4, max_in_flight_requests=2),
+            RuntimeConfig(prepare_workers=2, max_prepared_sandboxes=8, max_ready_requests=8, max_in_flight_requests=4),
         )
         runner = asyncio.ensure_future(scheduler.run(task.specs()))
         await asyncio.wait_for(client.entered.wait(), timeout=5)
+        # Four sandboxes now have their first of two rounds in flight at once.
+        outstanding = client.outstanding
+        duplicate_while_blocked = client.duplicate
         client.release.set()
         outcome = await runner
-        assert (outcome.completed, outcome.failed) == (4, 0)
-        return client
+        assert duplicate_while_blocked is False
+        return client, outstanding, outcome
 
-    client = asyncio.run(scenario())
+    client, outstanding, outcome = asyncio.run(scenario())
+    # A single round in flight per sandbox, across four sandboxes simultaneously.
+    assert outstanding == 4
+    # The detector never saw a sandbox twice at once, and every sandbox really
+    # did issue both of its requests.
     assert client.duplicate is False
+    assert set(client.per_sandbox.values()) == {2}
+    assert (outcome.completed, outcome.failed) == (4, 0)
+
+
+def test_overlap_detector_can_observe_a_duplicate() -> None:
+    """Positive control: the isolation detector is not vacuous.
+
+    Two simultaneous executions for the same ``sandbox_id`` must set
+    ``duplicate``; otherwise the isolation test could never fail.
+    """
+
+    async def scenario() -> bool:
+        client = _GatedClient(gate=2)
+
+        def request() -> ModelRequest:
+            return ModelRequest(
+                request_id="r",
+                sandbox_id="same",
+                model="probe",
+                payload={},
+                generation={},
+            )
+
+        first = asyncio.ensure_future(client.execute(request()))
+        second = asyncio.ensure_future(client.execute(request()))
+        await asyncio.wait_for(client.entered.wait(), timeout=5)
+        client.release.set()
+        await asyncio.gather(first, second)
+        return client.duplicate
+
+    assert asyncio.run(scenario()) is True
 
 
 # --------------------------------------------------------------------------- #
