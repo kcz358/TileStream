@@ -136,18 +136,112 @@ class OmniMMIMedia:
         *,
         media_dir: str,
     ) -> str:
-        """Return a cached prefix clip ``[start_time, end_time)`` of ``source``.
+        """Return a cached clip ``[start_time, end_time)`` of ``source``.
 
         The clip is written under ``cache_root/clips/<media_dir>/`` so the
         immutable snapshot is never touched and clips from ``clips/`` and
         ``videos/`` sharing a basename cannot collide.
         """
+        return self._encode(source_path, start_time, end_time, media_dir=media_dir, bucket="clips")
+
+    def segment(
+        self,
+        source_path: str,
+        start_time: int | float,
+        end_time: int | float,
+        *,
+        media_dir: str,
+    ) -> str:
+        """Return a cached single segment ``[start_time, end_time)`` of ``source``.
+
+        Segments are encoded exactly once and cached under
+        ``cache_root/segments/<media_dir>/``. :meth:`prefix` concatenates cached
+        segments with stream copy, so proactive polling never re-encodes the
+        already-encoded prefix.
+        """
+        return self._encode(source_path, start_time, end_time, media_dir=media_dir, bucket="segments")
+
+    def prefix(
+        self,
+        source_path: str,
+        end_time: int | float,
+        segment_paths: list[str],
+        *,
+        media_dir: str,
+    ) -> str:
+        """Return a cached prefix ``[0, end_time)`` concatenated from segments.
+
+        The prefix is built with the ffmpeg concat demuxer and ``-c copy``, so
+        no frame is re-encoded; only the newly appended segment was encoded once
+        by :meth:`segment`. The result is cached and written atomically under
+        ``cache_root/prefix/<media_dir>/``.
+        """
+        end = int(end_time)
+        source = Path(source_path)
+        target_dir = self._cache_root / "prefix" / media_dir
+        target = target_dir / f"{source.stem}_{end}.mp4"
+        if target.is_file():
+            return str(target)
+        ffmpeg = shutil.which("ffmpeg")
+        if ffmpeg is None:
+            raise RuntimeError("ffmpeg is required to build OmniMMI prefixes")
+        target_dir.mkdir(parents=True, exist_ok=True)
+        with FileLock(str(target) + ".lock"):
+            if target.is_file():
+                return str(target)
+            list_fd, list_path = tempfile.mkstemp(dir=target_dir, suffix=".concat.txt")
+            os.close(list_fd)
+            fd, tmp = tempfile.mkstemp(dir=target_dir, suffix=".tmp.mp4")
+            os.close(fd)
+            try:
+                with open(list_path, "w", encoding="utf-8") as handle:
+                    for segment in segment_paths:
+                        escaped = os.path.abspath(segment).replace("'", "'\\''")
+                        handle.write(f"file '{escaped}'\n")
+                command = [
+                    ffmpeg,
+                    "-y",
+                    "-f",
+                    "concat",
+                    "-safe",
+                    "0",
+                    "-i",
+                    list_path,
+                    "-c",
+                    "copy",
+                    "-movflags",
+                    "+faststart",
+                    tmp,
+                ]
+                result = subprocess.run(command, capture_output=True)
+                if result.returncode != 0 or not os.path.getsize(tmp):
+                    raise RuntimeError(
+                        "ffmpeg failed to concat prefix: "
+                        + result.stderr.decode("utf-8", "replace")[-500:]
+                    )
+                os.replace(tmp, target)
+            finally:
+                if os.path.exists(list_path):
+                    os.remove(list_path)
+                if os.path.exists(tmp):
+                    os.remove(tmp)
+        return str(target)
+
+    def _encode(
+        self,
+        source_path: str,
+        start_time: int | float,
+        end_time: int | float,
+        *,
+        media_dir: str,
+        bucket: str,
+    ) -> str:
         start = int(start_time)
         end = int(end_time)
         if end <= start:
             end = start + 1
         source = Path(source_path)
-        target_dir = self._cache_root / "clips" / media_dir
+        target_dir = self._cache_root / bucket / media_dir
         target = target_dir / f"{source.stem}_{start}_{end}.mp4"
         if target.is_file():
             return str(target)

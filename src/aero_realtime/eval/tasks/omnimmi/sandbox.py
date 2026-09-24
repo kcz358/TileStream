@@ -280,15 +280,20 @@ class OmniMMITask(SandboxTask):
             "judge_raw": "",
         }
 
-    def _multiturn_records(self, spec: SandboxSpec, result: SandboxResult) -> list[dict[str, Any]]:
+    def _multiturn_records(self, spec: SandboxSpec, result: SandboxResult) -> dict[str, Any]:
+        """Return one episode record containing every judged QA turn.
+
+        MD and SG are scored per episode by the released ``evaluate.py``
+        (``multi_evaluate``/the ``md``/``sg`` aggregation): each turn is judged,
+        then the episode counts as correct only when every turn is "yes". A
+        single record keeps the episode's turns together for that aggregation.
+        """
         doc = self.dataset[spec.split][spec.doc_id]
         preds = list(result.output or [])
-        records: list[dict[str, Any]] = []
+        turns: list[dict[str, Any]] = []
         for index, qa in enumerate(doc.get("qa") or []):
-            records.append(
+            turns.append(
                 {
-                    "kind": self.kind,
-                    "video": doc.get("video"),
                     "question": str(qa.get("question", "")),
                     "answer": str(qa.get("answer", "")),
                     "timestamp": qa.get("timestamp"),
@@ -298,7 +303,12 @@ class OmniMMITask(SandboxTask):
                     "judge_raw": "",
                 }
             )
-        return records
+        return {
+            "kind": self.kind,
+            "video": doc.get("video"),
+            "episode": True,
+            "qa": turns,
+        }
 
     def _proactive_alerting_record(self, spec: SandboxSpec, result: SandboxResult) -> dict[str, Any]:
         doc = self.dataset[spec.split][spec.doc_id]
@@ -339,6 +349,9 @@ class OmniMMISandbox(BaseSandbox):
         self._stream_started = False
         self._stream_source: str | None = None
         self._stream_times: list[float] = []
+        self._prefix_segments: list[str] = []
+        self._prefix_end = 0
+        self._prefix_path: str | None = None
 
     async def _prepare(self) -> None:
         self._doc = self._task.dataset[self.spec.split][self.spec.doc_id]
@@ -352,6 +365,16 @@ class OmniMMISandbox(BaseSandbox):
     async def _clip(self, source: str, start: float, end: float) -> str:
         return await asyncio.to_thread(
             self._task.media.clip, source, start, end, media_dir=self._task.media_dir
+        )
+
+    async def _segment(self, source: str, start: float, end: float) -> str:
+        return await asyncio.to_thread(
+            self._task.media.segment, source, start, end, media_dir=self._task.media_dir
+        )
+
+    async def _prefix(self, source: str, end: float, segments: list[str]) -> str:
+        return await asyncio.to_thread(
+            self._task.media.prefix, source, end, segments, media_dir=self._task.media_dir
         )
 
     async def _duration(self, source: str) -> float:
@@ -442,9 +465,22 @@ class OmniMMISandbox(BaseSandbox):
             self._stream_end = duration
             self._stream_time = min(interval, duration) if duration > 0 else 0.0
             self._stream_started = True
-        clip = await self._clip(self._stream_source, 0, self._stream_time)
+        # Only the newly appended tail segment is encoded; the visible prefix is
+        # the stream-copy concat of previously encoded segments, so polling never
+        # re-encodes the full prefix. Boundaries are integer seconds, matching
+        # the released frame-stepped cadence and the recorder's response times.
+        start = int(self._prefix_end)
+        end = int(self._stream_time)
+        if end <= start:
+            end = start + 1
+        tail = await self._segment(self._stream_source, start, end)
+        self._prefix_segments.append(tail)
+        self._prefix_end = end
+        self._prefix_path = await self._prefix(
+            self._stream_source, end, self._prefix_segments
+        )
         text = PROACTIVE_ALERT_TEMPLATE.format(question=self._doc["question"])
-        return self._request(clip, text, suffix=f"pa{int(self._stream_time)}")
+        return self._request(self._prefix_path, text, suffix=f"pa{int(self._stream_time)}")
 
     async def _proactive_turntaking_request(self) -> ModelRequest | None:
         if self._single_done:
@@ -507,9 +543,9 @@ class OmniMMIResultProcessor(ResultProcessor):
     """Optional semantic judge for AP/SI/MD/SG records.
 
     PA and PT are scored deterministically and are never judged. Without a
-    ``judge_client`` this is a pass-through; AP/SI/MD/SG records stay
-    ``judged = False`` and are excluded from the accuracy denominator rather
-    than scored as zero. With a judge backend, each record gains the official
+    ``judge_client`` this is a pass-through; unjudged QA records are excluded
+    from the accuracy denominator rather than scored as zero. With a judge
+    backend, each AP/SI question or each MD/SG episode turn gains the official
     yes/no ``judge_score`` (1.0/0.0) and an integer ``judge_score_value``.
     """
 
@@ -517,13 +553,17 @@ class OmniMMIResultProcessor(ResultProcessor):
         payloads: list[dict[str, Any]] = []
         for sample in samples:
             metrics = dict(sample.metrics or {})
-            records = metrics.get(OMNIMMI_QA_METRIC)
-            if records is not None and self.judge_client is not None:
-                single = not isinstance(records, list)
-                judged = [await self._judge(record) for record in (records if not single else [records])]
-                metrics[OMNIMMI_QA_METRIC] = judged[0] if single else judged
+            record = metrics.get(OMNIMMI_QA_METRIC)
+            if record is not None and self.judge_client is not None:
+                metrics[OMNIMMI_QA_METRIC] = await self._judge_record(record)
             payloads.append(metrics)
         return payloads
+
+    async def _judge_record(self, record: dict[str, Any]) -> dict[str, Any]:
+        if record.get("episode"):
+            record["qa"] = [await self._judge(turn) for turn in record.get("qa") or []]
+            return record
+        return await self._judge(record)
 
     async def _judge(self, record: dict[str, Any]) -> dict[str, Any]:
         prompt = JUDGE_PROMPT.format(
@@ -559,7 +599,7 @@ class OmniMMIResultProcessor(ResultProcessor):
             record["judge_error"] = "unparsable_judge_response"
             return record
         record["judged"] = True
-        record["judge_score"] = 1.0 if verdict == "yes" else 0.0
+        record["judge_score"] = 1.0 if "yes" in verdict else 0.0
         record["judge_score_value"] = value
         return record
 
@@ -574,22 +614,44 @@ def _flatten(items: list[Any]) -> list[dict[str, Any]]:
     return records
 
 
+def _episode_turns(record: dict[str, Any]) -> list[dict[str, Any]]:
+    turns = record.get("qa")
+    if isinstance(turns, list):
+        return [turn for turn in turns if isinstance(turn, dict)]
+    return [record]
+
+
 def omnimmi_qa_acc(items: list[Any], args: Any = None) -> dict[str, Any]:
     """Accuracy over semantically judged AP/SI/MD/SG records.
 
-    Records that never reached a judge are excluded from the denominator, so a
-    run without a judge backend reports zero judged records rather than a floor
-    value.
+    AP/SI are single-question tasks: each judged question counts once. MD/SG
+    are multi-turn tasks scored per episode by the released ``evaluate.py``
+    (``multi_evaluate`` and the ``md``/``sg`` aggregation): an episode is
+    correct only when ALL of its judged turns are "yes", and accuracy is
+    ``correct_episodes / judged_episodes``. Episodes with no judged turn are
+    excluded from the denominator, so a run without a judge backend reports
+    zero judged episodes rather than a floor value.
     """
     records = _flatten(items)
-    judged = [record for record in records if record.get("judge_score") is not None]
-    correct = sum(1 for record in judged if record.get("judge_score") == 1.0)
+    judged_units = 0
+    correct = 0
+    turns_total = 0
+    for record in records:
+        turns = _episode_turns(record)
+        turns_total += len(turns)
+        judged_turns = [turn for turn in turns if turn.get("judge_score") is not None]
+        if not judged_turns:
+            continue
+        judged_units += 1
+        if all(turn.get("judge_score") == 1.0 for turn in judged_turns):
+            correct += 1
     return {
         "total": len(records),
-        "judged": len(judged),
-        "unjudged": len(records) - len(judged),
+        "judged": judged_units,
+        "unjudged": len(records) - judged_units,
         "correct": correct,
-        "accuracy": correct / len(judged) if judged else None,
+        "turns": turns_total,
+        "accuracy": correct / judged_units if judged_units else None,
     }
 
 
