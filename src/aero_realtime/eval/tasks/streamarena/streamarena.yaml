@@ -1,0 +1,6 @@
+group: streamarena
+task:
+  - streamarena_rtp
+  - streamarena_hr
+  - streamarena_tool
+  - streamarena_pro

@@ -1,0 +1,33 @@
+dataset_path: hkuzxc/StreamArena
+dataset_name: questions
+class: !function aero_realtime.eval.tasks.streamarena.sandbox.StreamArenaTask
+task: streamarena_pro
+test_split: en
+output_type: generate_until
+process_docs: !function aero_realtime.eval.tasks.streamarena.sandbox.streamarena_filter_pro
+doc_to_text: !function aero_realtime.eval.tasks.streamarena.sandbox.streamarena_doc_to_text
+doc_to_visual: !function aero_realtime.eval.tasks.streamarena.sandbox.streamarena_doc_to_visual
+doc_to_target: !function aero_realtime.eval.tasks.streamarena.sandbox.streamarena_doc_to_target
+process_results: !function aero_realtime.eval.tasks.streamarena.sandbox.streamarena_process_results
+
+generation_kwargs:
+  max_tokens: 128
+  temperature: 0
+
+metric_list:
+  - metric: streamarena_score
+    aggregation: !function aero_realtime.eval.tasks.streamarena.sandbox.streamarena_score
+    higher_is_better: true
+
+lmms_eval_specific_kwargs:
+  default:
+    data_dir: null
+    sandbox:
+      model: dummy-streamarena
+      language: en
+      proactive_warmup: 2
+      proactive_interval: 1
+      proactive_window: 30
+
+metadata:
+  version: 0.0
