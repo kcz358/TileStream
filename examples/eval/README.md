@@ -148,11 +148,15 @@ The run-level Hydra keys `eval_config.task.sandbox.data_dir` and
 | ProactiveVideoQA | writable extraction/clip cache | directory of `<domain>/videos.zip` |
 | OmniMMI | writable clip cache | directory containing released `clips/` and `videos/` |
 
-Media preparation is lazy, idempotent, and lock-protected. When `data_dir` is
-null, the cache defaults to `$HF_HOME/<benchmark>` (`streamingbench`,
-`streamarena`, `proactive_video_qa`, `omnimmi`). Extracted videos and generated
-clips are written only into that writable cache, never into the immutable
-Hugging Face snapshot, and source archives are never deleted.
+Media preparation is lazy, idempotent, and lock-protected. For the four
+streaming benchmarks, when `data_dir` is null the cache defaults to
+`$HF_HOME/<benchmark>` (`streamingbench`, `streamarena`, `proactive_video_qa`,
+`omnimmi`). OVO-Bench has no `$HF_HOME/<benchmark>` fallback: it never extracts
+media itself and instead reads the pre-extracted chunked videos from
+`data_dir`, so that path must point at `$HF_HOME/ovobench/chunked_videos`.
+Extracted videos and generated clips are written only into the writable cache,
+never into the immutable Hugging Face snapshot, and source archives are never
+deleted.
 
 Two further keys are read from the benchmark task YAML sandbox block rather
 than the Hydra config group: `cache_dir` (same meaning as the resolved cache
@@ -211,16 +215,20 @@ The judge is a separate OpenAI-compatible model configured under
 commented out by default; without it the processor runs without a judge
 (deterministic timing/answer scoring is preserved for StreamingBench, and
 unjudged records are handled per task). Enable it by uncommenting the `backend`
-block in the group YAML, or supply it with dotted overrides:
+block in the group YAML, or supply it with CLI overrides.
+
+Because the `backend` block is absent from the composed struct until enabled,
+each new key needs the Hydra `+` append prefix, and the `replicas` list must be
+supplied whole (a nested `+...replicas.0.key=` append resolves to a mapping, not
+the list the backend builder expects):
 
 ```bash
 PYTHONPATH=src .venv-eval/bin/python -m aero_realtime.eval \
   task=streamingbench \
   'eval_config.task.names=[proactive_output]' \
-  eval_config.task.result_processor.backend.type=openai_compatible \
-  eval_config.task.result_processor.backend.model_args.model=judge-model \
-  eval_config.task.result_processor.backend.replicas.0.replica_id=judge-0 \
-  eval_config.task.result_processor.backend.replicas.0.base_url=http://127.0.0.1:9000/v1
+  +eval_config.task.result_processor.backend.type=openai_compatible \
+  +eval_config.task.result_processor.backend.model_args.model=judge-model \
+  '+eval_config.task.result_processor.backend.replicas=[{replica_id: judge-0, base_url: "http://127.0.0.1:9000/v1", api_key: null, max_concurrency: 8}]'
 ```
 
 The judge receives completed predictions plus reference data; the tested model
