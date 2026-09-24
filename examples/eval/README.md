@@ -1,13 +1,249 @@
-# Sandbox evaluation example
+# Sandbox evaluation
 
-Run OVO-Bench through the sandbox eval runtime against an OpenAI-compatible
+Run benchmarks through the sandbox eval runtime against an OpenAI-compatible
 endpoint, with no GPU and no model weights. Install the `eval` extra first.
+
+Two entry points exist:
+
+- `python -m aero_realtime.eval` — the packaged Hydra entry point that selects
+  any benchmark from YAML and drives it through the shared scheduler. This is
+  the supported path for OVO-Bench plus StreamingBench, StreamArena,
+  ProactiveVideoQA, and OmniMMI.
+- `examples/eval/run_ovobench.py` — a small standalone OVO-Bench example runner
+  with its own CLI arguments. It is documented separately at the end.
 
 Chunked OVO videos are expected under `$HF_HOME/ovobench/chunked_videos`; set
 `HF_HOME` (and preferably `HF_HUB_OFFLINE=1`) so the pre-extracted videos are
 reused instead of downloaded.
 
-## Two-terminal usage
+## Packaged Hydra entry point
+
+The default configuration is `src/aero_realtime/configs/eval_config.yaml`. Its
+`defaults` list selects `backend=openai_compatible`, `task=ovobench`, then
+`_self_`; `runtime` and `output` are defined in the same file.
+
+```bash
+PYTHONPATH=src .venv-eval/bin/python -m aero_realtime.eval --cfg job --resolve
+```
+
+This prints the fully resolved configuration without running an evaluation.
+
+### Config groups
+
+Two config groups are selectable on the command line:
+
+```text
+backend=openai_compatible | aero_vllm
+task=ovobench | streamingbench | streamarena | proactive_video_qa | omnimmi
+```
+
+- `src/aero_realtime/configs/backend/openai_compatible.yaml` — HTTP backend.
+  `model_args.model` and `model_args.timeout`, plus `replicas` entries with
+  `replica_id`, `base_url`, `api_key`, and `max_concurrency`.
+- `src/aero_realtime/configs/backend/aero_vllm.yaml` — in-process vLLM backend.
+  `model_args` are vLLM engine arguments (`tensor_parallel_size`,
+  `max_model_len`, `gpu_memory_utilization`, `max_num_seqs`, `enforce_eager`,
+  `limit_mm_per_prompt`, `mm_processor_cache_gb`); replicas carry only
+  `replica_id` and `max_concurrency`.
+
+An external config tree can be used with the standard Hydra flags:
+
+```bash
+PYTHONPATH=src .venv-eval/bin/python -m aero_realtime.eval \
+  --config-path /path/to/configs --config-name eval_config \
+  task=streamingbench
+```
+
+### Dotted overrides
+
+Any resolved key can be replaced with a dotted CLI override. Common ones:
+
+```bash
+PYTHONPATH=src .venv-eval/bin/python -m aero_realtime.eval \
+  task=proactive_video_qa \
+  'eval_config.task.names=[proactive_video_qa_web]' \
+  eval_config.task.limit=1 \
+  eval_config.task.sandbox.data_dir=/scratch/pvqa-cache \
+  eval_config.backend.model_args.model=dummy-model \
+  eval_config.backend.replicas.0.base_url=http://127.0.0.1:8000/v1 \
+  eval_config.runtime.max_in_flight_requests=8 \
+  eval_config.output.dir=results/pvqa
+```
+
+Run-level overrides may replace the model, local data roots, limits, runtime
+capacity, and exposed generation settings. They must not silently change
+official benchmark semantics; the benchmark's own task YAML remains the source
+of dataset, prompt, sandbox, and metric behavior.
+
+### Runtime scheduling
+
+`eval_config.runtime` bounds preparation and inference independently:
+
+```yaml
+eval_config:
+  runtime:
+    prepare_workers: 4          # bounded sandbox-preparation workers
+    max_prepared_sandboxes: 16  # prepared sandbox pool bound
+    max_ready_requests: 16      # requests waiting for dispatch
+    max_in_flight_requests: 16  # concurrent model executions
+    fail_fast: false
+```
+
+A sandbox has at most one request in flight, while different sandboxes prepare,
+wait, and run inference concurrently. `max_in_flight_requests` is the scheduler
+dispatch bound and backend replica `max_concurrency` is the final bound; the
+scheduler does not require `prepare_workers >= max_in_flight_requests` to
+saturate the model.
+
+### Outputs
+
+Under `eval_config.output.dir` (default `results/eval`):
+
+- `eval_config.yaml` — the resolved effective run configuration written at
+  startup. Secret values (`api_key`, `token`, `access_token`) are redacted to
+  `***`; other fields are preserved.
+- `<task>.samples.jsonl` — one JSONL record per finished or failed sandbox
+  (`task`, `doc_id`, `sandbox_id`, `split`, `state`, `output`, `metadata`,
+  `metrics`, `error`, `duration_seconds`, `timestamp`), appended and flushed
+  immediately when `output.log_samples` is true.
+- `aggregate.json` — final per-task summary: `config` path, then one entry per
+  task with `task`, `completed`, `failed`, `errors`, `elapsed_seconds`, and the
+  task's aggregation `metrics`.
+- `submissions/` — upstream LMMs-Eval aggregation files produced by benchmarks
+  whose aggregators write submissions (for example OVO `*_acc_results.json` /
+  `*_acc_scores.json`).
+
+## Task and judge configuration
+
+### Task names
+
+`eval_config.task.names` lists one or more LMMs-Eval task or group names defined
+beside each sandbox under `src/aero_realtime/eval/tasks/<benchmark>/`. The
+selected group name is provided by the matching `src/aero_realtime/configs/task/
+<group>.yaml`.
+
+| `task=` group | Default `names` (all subtasks) | Group YAML |
+| --- | --- | --- |
+| `ovobench` | `ovo_realtime`, `ovo_backward`, `ovo_forward` | `tasks/ovobench/ovobench.yaml` |
+| `streamingbench` | `real_time_visual_understanding`, `sequential_question_answering`, `contextual_understanding`, `omni_source_understanding`, `proactive_output` | `tasks/streamingbench/streamingbench.yaml` |
+| `streamarena` | `streamarena_rtp`, `streamarena_hr`, `streamarena_tool`, `streamarena_pro` | `tasks/streamarena/streamarena.yaml` |
+| `proactive_video_qa` | `proactive_video_qa_web`, `proactive_video_qa_ego`, `proactive_video_qa_tv`, `proactive_video_qa_vad` | `tasks/proactive_video_qa/proactive_video_qa.yaml` |
+| `omnimmi` | `action_prediction`, `dynamic_state_grounding`, `multiturn_dependency_reasoning`, `speaker_identification`, `proactive_alerting`, `proactive_turntaking` | `tasks/omnimmi/omnimmi.yaml` |
+
+A group's subtasks can be narrowed with
+`eval_config.task.names=[<name>, ...]`, and `eval_config.task.limit` /
+`eval_config.task.offset` bound how many sandbox specs run.
+
+### Sandbox data and archive overrides
+
+The run-level Hydra keys `eval_config.task.sandbox.data_dir` and
+`eval_config.task.sandbox.archive_dir` are forwarded to each task's
+`configure_sandbox` when the signature accepts them.
+
+| Benchmark | `sandbox.data_dir` | `sandbox.archive_dir` |
+| --- | --- | --- |
+| OVO-Bench | pre-extracted chunked-video directory | not accepted |
+| StreamingBench | writable extraction/clip cache | not accepted |
+| StreamArena | writable extraction/clip cache | directory of `<video_id>.tar` archives |
+| ProactiveVideoQA | writable extraction/clip cache | directory of `<domain>/videos.zip` |
+| OmniMMI | writable clip cache | directory containing released `clips/` and `videos/` |
+
+Media preparation is lazy, idempotent, and lock-protected. When `data_dir` is
+null, the cache defaults to `$HF_HOME/<benchmark>` (`streamingbench`,
+`streamarena`, `proactive_video_qa`, `omnimmi`). Extracted videos and generated
+clips are written only into that writable cache, never into the immutable
+Hugging Face snapshot, and source archives are never deleted.
+
+Two further keys are read from the benchmark task YAML sandbox block rather
+than the Hydra config group: `cache_dir` (same meaning as the resolved cache
+root) and `media_root` (OmniMMI media override, equivalent to `archive_dir`).
+They are not reachable through `eval_config.task.sandbox`; edit the benchmark
+YAML under `src/aero_realtime/eval/tasks/<benchmark>/` to change them.
+
+For correct offline loading, the LMMs-Eval datasets cache must stay on the
+filesystem that holds the downloaded datasets. When `HF_HOME` sits on a remote
+filesystem (such as Lustre), LMMs-Eval relocates the datasets cache to
+node-local scratch, which misses offline snapshots. Point it explicitly:
+
+```bash
+export LMMS_EVAL_DATASETS_CACHE="$HF_HOME/datasets"
+```
+
+### Tested-model replicas
+
+The tested model is `eval_config.backend`. Every OpenAI-compatible replica
+shares `backend.model_args` (for example `model`, `timeout`) and adds
+`base_url`, optional `api_key`, and `max_concurrency`:
+
+```yaml
+eval_config:
+  backend:
+    type: openai_compatible
+    model_args:
+      model: dummy-ovo
+      timeout: 60.0
+    replicas:
+      - replica_id: openai-0
+        base_url: http://127.0.0.1:8000/v1
+        api_key: null
+        max_concurrency: 8
+```
+
+`model_args.model` is required. Add more `replicas` entries to add capacity;
+`max_concurrency` caps concurrent executions per replica.
+
+### Result processors and judge
+
+After all sandbox interaction finishes, an optional per-task result processor
+runs as a separate scoring phase. `eval_config.task.result_processor` names a
+`factory` and optional `args`; each task group ships a default factory:
+
+| Group | `result_processor.factory` |
+| --- | --- |
+| `ovobench` | `null` (no post-processing) |
+| `streamingbench` | `aero_realtime.eval.tasks.streamingbench.sandbox.StreamingBenchResultProcessor` |
+| `streamarena` | `aero_realtime.eval.tasks.streamarena.sandbox.StreamArenaResultProcessor` |
+| `proactive_video_qa` | `aero_realtime.eval.tasks.proactive_video_qa.sandbox.ProactiveVideoQAResultProcessor` |
+| `omnimmi` | `aero_realtime.eval.tasks.omnimmi.sandbox.OmniMMIResultProcessor` |
+
+The judge is a separate OpenAI-compatible model configured under
+`result_processor.backend`, independent of the tested-model backend. It is
+commented out by default; without it the processor runs without a judge
+(deterministic timing/answer scoring is preserved for StreamingBench, and
+unjudged records are handled per task). Enable it by uncommenting the `backend`
+block in the group YAML, or supply it with dotted overrides:
+
+```bash
+PYTHONPATH=src .venv-eval/bin/python -m aero_realtime.eval \
+  task=streamingbench \
+  'eval_config.task.names=[proactive_output]' \
+  eval_config.task.result_processor.backend.type=openai_compatible \
+  eval_config.task.result_processor.backend.model_args.model=judge-model \
+  eval_config.task.result_processor.backend.replicas.0.replica_id=judge-0 \
+  eval_config.task.result_processor.backend.replicas.0.base_url=http://127.0.0.1:9000/v1
+```
+
+The judge receives completed predictions plus reference data; the tested model
+never receives judge prompts, and a judge failure is a scoring error, never a
+sandbox model answer.
+
+## Validation boundaries
+
+The dummy OpenAI-compatible server validates control flow and result shape, not
+model quality. It has no model weights and is intentionally not special-cased
+inside the backend.
+
+StreamArena's external tool providers are not exercised by this stage's
+acceptance coverage. The GPU `AeroVLLMBackend` path is implemented but
+unverified on a GPU with real weights; validation there is deferred.
+
+## OVO example runner
+
+`examples/eval/run_ovobench.py` is a standalone OVO-Bench runner that does not
+use the Hydra config groups. It takes its own CLI arguments and drives
+`OVOBenchTask` sandboxes through the same runtime.
+
+### Two-terminal usage
 
 Start the CPU-only dummy OpenAI-compatible server in the first terminal:
 
@@ -31,7 +267,7 @@ HF_HOME=/sn-post/kckczhang/.cache/huggingface HF_HUB_OFFLINE=1 \
 `--data-dir` overrides the pre-extracted chunked-video directory. Use
 `--api-key` when the endpoint requires authentication.
 
-## Output files
+### Output files
 
 Under `--output-dir`:
 
@@ -41,7 +277,7 @@ Under `--output-dir`:
 - `submissions/` — OVO aggregation files (`*_acc_results.json`,
   `*_acc_scores.json`) written by the upstream LMMs-Eval aggregators.
 
-## Scope
+### Scope
 
 This example exercises the runtime, HTTP backend, and result processing with a
 deterministic dummy server.
@@ -51,11 +287,10 @@ separate in-process backend that uses vLLM's `AsyncLLM`/`StreamingInput` APIs
 directly. Its vLLM imports are lazy, so importing `aero_realtime.eval` and using
 the OpenAI-compatible path never requires vLLM.
 
-### Deferred GPU validation
+#### Deferred GPU validation
 
 Real Aero generation, memory behavior, throughput, and streaming correctness of
 `AeroVLLMBackend` are **unverified** in this milestone. The backend is
 implemented and covered by no-GPU structural tests only; it has not run on a
 GPU with real weights. GPU validation is deferred until GPU capacity is
 available.
-
