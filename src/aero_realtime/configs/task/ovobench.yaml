@@ -12,6 +12,13 @@ generation_kwargs: {}
 # Optional post-sandbox result processor (semantic judge phase).
 # result_processor:
 #   factory: package.module.factory
-#   backend: {type: openai_compatible, model_args: {model: judge}, replicas: []}
+#   backend:
+#     type: openai_compatible
+#     model_args: {model: judge-model}
+#     replicas:
+#       - replica_id: judge-0
+#         base_url: http://127.0.0.1:8000/v1
+#         api_key: null
+#         max_concurrency: 8
 #   args: {}
 result_processor: null

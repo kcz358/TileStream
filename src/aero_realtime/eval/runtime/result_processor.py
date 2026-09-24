@@ -12,15 +12,20 @@ Judge client lifecycle
 ----------------------
 
 ``load_result_processor`` builds the judge client through the supplied
-``judge_client_factory`` and never closes it. Closure is owned by the caller:
-the returned processor exposes :meth:`ResultProcessor.aclose`, which closes the
-judge client attached by ``load_result_processor``. ``aclose`` is idempotent, so
-a caller can close the judge client exactly once even when processing raises.
+``judge_client_factory`` and hands ownership to the caller. Closure is the
+caller's job: the returned processor exposes :meth:`ResultProcessor.aclose`,
+which closes the judge client attached by ``load_result_processor``.
+``aclose`` is idempotent, so a caller can close the judge client exactly once
+even when processing raises. If setup fails after the client was built, the
+function closes the client itself before re-raising, so no client leaks.
 """
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import importlib
+import inspect
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -90,15 +95,50 @@ def load_result_processor(
 
     kwargs = dict(config.get("args") or {})
     kwargs["judge_client"] = judge_client
-    processor = factory(**kwargs)
-    if not isinstance(processor, ResultProcessor):
-        raise TypeError(
-            f"result_processor factory {factory_path!r} returned "
-            f"{type(processor).__name__!r}, expected a ResultProcessor"
-        )
+    try:
+        processor = factory(**kwargs)
+        if not isinstance(processor, ResultProcessor):
+            raise TypeError(
+                f"result_processor factory {factory_path!r} returned "
+                f"{type(processor).__name__!r}, expected a ResultProcessor"
+            )
+    except BaseException:
+        _close_quietly(judge_client)
+        raise
     if getattr(processor, "judge_client", None) is None:
         processor.judge_client = judge_client
     return processor
+
+
+def _close_quietly(client: Any) -> None:
+    """Best-effort close of a judge client built but not handed to a processor.
+
+    Safe for both async and sync ``close`` implementations. A coroutine close is
+    awaited inline when no event loop is running, and scheduled on the running
+    loop otherwise so it cannot mask the setup error being re-raised.
+    """
+    if client is None:
+        return
+    close = getattr(client, "close", None)
+    if not callable(close):
+        return
+    try:
+        result = close()
+    except Exception:
+        return
+    if not inspect.isawaitable(result):
+        return
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        asyncio.run(_await_quietly(result))
+        return
+    loop.create_task(_await_quietly(result))
+
+
+async def _await_quietly(awaitable: Any) -> None:
+    with contextlib.suppress(Exception):
+        await awaitable
 
 
 def _resolve_callable(path: str) -> Callable[..., Any]:
