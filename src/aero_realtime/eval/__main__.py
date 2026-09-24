@@ -20,6 +20,7 @@ from aero_realtime.eval.backends.openai_compatible import OpenAICompatibleBacken
 from aero_realtime.eval.clients.pooled import BackendReplica, PooledModelClient
 from aero_realtime.eval.config import resolved_eval_config, write_runtime_config
 from aero_realtime.eval.runtime.output import SampleWriter, write_aggregate
+from aero_realtime.eval.runtime.result_processor import ProcessedSample, load_result_processor
 from aero_realtime.eval.runtime.scheduler import RuntimeConfig, SandboxScheduler
 
 _TASKS_DIR = Path(__file__).resolve().parent / "tasks"
@@ -109,13 +110,13 @@ async def _run_task(
             task_name=task_name,
             file_name=f"{task_name}.samples.jsonl",
         )
-    payloads: list[dict[str, Any]] = []
+    samples: list[ProcessedSample] = []
 
     def on_sample(spec: SandboxSpec, result: SandboxResult) -> None:
-        metrics = None
+        metrics: dict[str, Any] | None = None
         if result.state is not SandboxState.FAILED:
             metrics = task.process_sandbox_result(spec, result)
-            payloads.append(metrics)
+        samples.append(ProcessedSample(spec=spec, raw=result, metrics=metrics or {}))
         if writer is not None:
             writer.write(spec, result, metrics)
 
@@ -137,6 +138,17 @@ async def _run_task(
     finally:
         if writer is not None:
             writer.close()
+
+    payloads = [sample.metrics for sample in samples]
+    processor = load_result_processor(
+        task_config.get("result_processor"),
+        judge_client_factory=_build_client,
+    )
+    if processor is not None:
+        try:
+            payloads = await processor.process(samples)
+        finally:
+            await processor.aclose()
 
     return {
         "task": task_name,

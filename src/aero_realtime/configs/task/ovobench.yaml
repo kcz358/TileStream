@@ -8,3 +8,10 @@ offset: 0
 sandbox:
   data_dir: null
 generation_kwargs: {}
+
+# Optional post-sandbox result processor (semantic judge phase).
+# result_processor:
+#   factory: package.module.factory
+#   backend: {type: openai_compatible, model_args: {model: judge}, replicas: []}
+#   args: {}
+result_processor: null
