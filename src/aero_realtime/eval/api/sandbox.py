@@ -104,7 +104,12 @@ class BaseSandbox(Sandbox):
         return self._done()
 
     def result(self) -> SandboxResult:
-        return self._result()
+        result = self._result()
+        if result.state is SandboxState.RUNNING and self.done():
+            # The scheduler only calls result() after done() is true, so a
+            # still-running sandbox has completed its interaction successfully.
+            result.state = SandboxState.FINISHED
+        return result
 
     async def close(self) -> None:
         await self._close()

@@ -133,7 +133,7 @@ def _mcq_prompt(question: str, options: list[str]) -> str:
 
 
 def _extract_choice(response: Any) -> str | None:
-    """Mirror the official scorer: it compares the first response character."""
+    """Lenient first-character match (the official scorer compares the full string)."""
     if response is None:
         return None
     text = str(response)
@@ -578,12 +578,32 @@ def streamingbench_proactive_acc(items: list[Any], args=None) -> dict[str, Any]:
     time_correct = sum(1 for record in records if record.get("time_correct"))
     # Re-apply the official timing gate so answer_accuracy <= time_accuracy.
     answer_correct = sum(1 for record in records if record.get("time_correct") and record.get("answer_correct"))
+    # count.py reports the released proactive set split by task_type (the mix of
+    # Proactive Output and Active Output rows).
+    grouped: dict[str, list[dict[str, Any]]] = {}
+    for record in records:
+        grouped.setdefault(str(record.get("task_type")), []).append(record)
+    by_task_type: dict[str, dict[str, Any]] = {}
+    for task_type, bucket in grouped.items():
+        bucket_total = len(bucket)
+        bucket_time = sum(1 for record in bucket if record.get("time_correct"))
+        bucket_answer = sum(
+            1 for record in bucket if record.get("time_correct") and record.get("answer_correct")
+        )
+        by_task_type[task_type] = {
+            "total": bucket_total,
+            "time_correct": bucket_time,
+            "answer_correct": bucket_answer,
+            "time_accuracy": bucket_time / bucket_total if bucket_total else 0.0,
+            "answer_accuracy": bucket_answer / bucket_total if bucket_total else 0.0,
+        }
     return {
         "total": total,
         "time_correct": time_correct,
         "answer_correct": answer_correct,
         "time_accuracy": time_correct / total if total else 0.0,
         "answer_accuracy": answer_correct / total if total else 0.0,
+        "by_task_type": by_task_type,
     }
 
 

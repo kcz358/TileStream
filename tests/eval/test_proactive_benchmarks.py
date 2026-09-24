@@ -314,13 +314,29 @@ def test_streamingbench_proactive_polling_then_answer(monkeypatch: pytest.Monkey
     assert _media_urls(server.requests[-1]) == ["/clip/2_6.mp4"]
 
     raw = samples[0]
+    assert raw.raw.state is SandboxState.FINISHED
     assert raw.metrics["streamingbench_proactive"]["answered"] == 6
     assert raw.metrics["streamingbench_proactive"]["trigger_time"] == 6
     assert raw.metrics["streamingbench_proactive"]["answer"] == "The alarm is ringing"
     assert raw.metrics["streamingbench_proactive"]["time_correct"] is True
     assert raw.metrics["streamingbench_proactive"]["answer_correct"] is True
     aggregated = task.aggregation()["streamingbench_proactive"]([raw.metrics["streamingbench_proactive"]], args=None)
-    assert aggregated == {"total": 1, "time_correct": 1, "answer_correct": 1, "time_accuracy": 1.0, "answer_accuracy": 1.0}
+    assert aggregated == {
+        "total": 1,
+        "time_correct": 1,
+        "answer_correct": 1,
+        "time_accuracy": 1.0,
+        "answer_accuracy": 1.0,
+        "by_task_type": {
+            "Proactive Output": {
+                "total": 1,
+                "time_correct": 1,
+                "answer_correct": 1,
+                "time_accuracy": 1.0,
+                "answer_accuracy": 1.0,
+            }
+        },
+    }
 
 
 def test_streamingbench_proactive_stops_at_end_margin_without_trigger(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -352,6 +368,7 @@ def test_streamingbench_proactive_stops_at_end_margin_without_trigger(monkeypatc
     assert (outcome.completed, outcome.failed) == (1, 0)
     # Polls t=3..8 and stops at ground_truth(4) + end_margin(4) = 8; no answer request.
     assert [_texts(body).count("Is it the right time to output") for body in server.requests] == [1] * 6
+    assert samples[0].raw.state is SandboxState.FINISHED
     assert samples[0].metrics["streamingbench_proactive"]["answered"] is False
 
 
@@ -411,6 +428,7 @@ def test_streamarena_pro_silent_until_speak_and_judge_after(monkeypatch: pytest.
     assert all("A red car arrives" not in _texts(body) for body in server.requests)
     assert clips == [(2, 4), (4, 5), (5, 6)]
 
+    assert samples[0].raw.state is SandboxState.FINISHED
     record = samples[0].metrics["streamarena_score"][0]
     assert record["qtype_public"] == "Pro"
     assert record["model_answer"] == "A red car arrives"
@@ -510,6 +528,7 @@ def test_proactive_video_qa_chunks_emit_and_pauc_judge(monkeypatch: pytest.Monke
     # Only emitted answers are fed back as the previous answer.
     assert _texts(server.requests[2]).count("A dog.") >= 1
 
+    assert samples[0].raw.state is SandboxState.FINISHED
     record = samples[0].metrics["proactive_video_qa_pauc"]
     assert record["question_id"] == "question_1"
     assert record["model_response_list"] == [{"time": 4.0, "content": "A dog."}]
@@ -586,6 +605,7 @@ def test_omnimmi_proactive_alerting_streams_and_records_times(monkeypatch: pytes
     assert all("Alert me when the car arrives" in _texts(body) for body in server.requests)
     assert all("[2.0, 4.0]" not in _texts(body) for body in server.requests)
 
+    assert samples[0].raw.state is SandboxState.FINISHED
     record = samples[0].metrics["omnimmi_proactive_alerting"]
     assert record["kind"] == "pa"
     assert record["answer"] == [2.0, 4.0]
@@ -633,6 +653,7 @@ def test_omnimmi_proactive_turntaking_refrains_from_turn(monkeypatch: pytest.Mon
     assert "Hi, how can I help?" in request_text
     assert request_text.index("Hello") < request_text.index("Hi, how can I help?")
 
+    assert samples[0].raw.state is SandboxState.FINISHED
     record = samples[0].metrics["omnimmi_proactive_turntaking"]
     assert record["kind"] == "pt"
     # Silence / no-turn is the success decision the PT scorer credits.
@@ -673,6 +694,7 @@ def test_ovobench_forward_multi_round(monkeypatch: pytest.MonkeyPatch, tmp_path:
     assert task.config.generation_kwargs["max_tokens"] == 128
     assert task.config.generation_kwargs["temperature"] == 0
     assert task.sandbox_config == {"model": "dummy-ovo"}
+    assert samples[0].raw.state is SandboxState.FINISHED
     assert samples[0].raw.output == ["yes", "yes"]
     assert task.process_sandbox_result(samples[0].spec, samples[0].raw)["forward_acc"]["test_info"][1]["response"] == "yes"
 

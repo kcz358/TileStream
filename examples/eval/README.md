@@ -109,20 +109,21 @@ Under `eval_config.output.dir` (default `results/eval`):
 - `aggregate.json` — final per-task summary: `config` path, then one entry per
   task with `task`, `completed`, `failed`, `errors`, `elapsed_seconds`, and the
   task's aggregation `metrics`.
-- `submissions/` — upstream LMMs-Eval aggregation files produced by benchmarks
-  whose aggregators write submissions (for example OVO `*_acc_results.json` /
-  `*_acc_scores.json`).
+- `submissions/` — upstream LMMs-Eval aggregation files, produced only by
+  benchmarks whose upstream aggregators write submissions. Currently only OVO
+  does (for example OVO `*_acc_results.json` / `*_acc_scores.json`); the other
+  benchmarks emit no `submissions/` files.
 
 ## Task and judge configuration
 
 ### Task names
 
-`eval_config.task.names` lists one or more LMMs-Eval task or group names defined
-beside each sandbox under `src/aero_realtime/eval/tasks/<benchmark>/`. The
-selected group name is provided by the matching `src/aero_realtime/configs/task/
-<group>.yaml`.
+`eval_config.task.names` lists one or more LMMs-Eval task or group names. Each
+LMMs-Eval group is defined beside its sandbox under
+`src/aero_realtime/eval/tasks/<benchmark>/<benchmark>.yaml`; the run-level Hydra
+group that selects it is `src/aero_realtime/configs/task/<group>.yaml`.
 
-| `task=` group | Default `names` (all subtasks) | Group YAML |
+| `task=` Hydra group (`configs/task/<group>.yaml`) | Default `names` (all subtasks) | LMMs-Eval group YAML (`eval/tasks/<benchmark>/`) |
 | --- | --- | --- |
 | `ovobench` | `ovo_realtime`, `ovo_backward`, `ovo_forward` | `tasks/ovobench/ovobench.yaml` |
 | `streamingbench` | `real_time_visual_understanding`, `sequential_question_answering`, `contextual_understanding`, `omni_source_understanding`, `proactive_output` | `tasks/streamingbench/streamingbench.yaml` |
