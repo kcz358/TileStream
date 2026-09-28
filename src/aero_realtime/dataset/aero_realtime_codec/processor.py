@@ -9,12 +9,11 @@ cached audio features) and produces the model inputs:
     video_frame_patch_counts[F], video_source_grid_hw[F,2],
     input_features, audio_attention_mask
 
-Video/audio interleaving follows the spec:
+Video/audio interleaving uses one-second windows:
 
-    V(t0), A[t0,t1), V(t1), A[t1,t2), ..., V(tn), A[tn,end)
+    A[0,1), V[0,1), A[1,2), V[1,2), ...
 
-Zero-patch frames define audio interval boundaries without a visual span.
-Audio features are never repeated to fill a frame interval.
+Each video span contains the selected blocks from every source frame in its window.
 """
 
 from __future__ import annotations
@@ -22,7 +21,6 @@ from __future__ import annotations
 import json
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-import numpy as np
 import torch
 
 from lmms_engine.datasets.processor import ProcessorConfig
@@ -31,19 +29,6 @@ from lmms_engine.mapping_func import register_processor
 from lmms_engine.utils.data_utils import DataUtilities
 
 from .sparse_mrope import build_sparse_mrope_position_ids
-
-
-def _audio_tokens_for_interval(
-    interval_start: float,
-    interval_end: float,
-    audio_times: Sequence[float],
-) -> List[int]:
-    """Indices of audio positions whose time falls in ``[start, end)``."""
-    out = []
-    for i, t in enumerate(audio_times):
-        if interval_start <= t < interval_end:
-            out.append(i)
-    return out
 
 
 @register_processor("aero_realtime_codec")
@@ -84,6 +69,25 @@ class AeroRealtimeCodecDataProcessor(AeroRealtimeDataProcessor):
         messages = json.loads(messages_json)
         hf_messages = self._to_hf_messages(messages)
         realtime_segments = self._realtime_segments(messages) if realtime else []
+        qa_pairs = []
+        if not realtime:
+            qa_pairs, video_messages = self._extract_qa_pairs(hf_messages)
+            if any(self._is_video_message(message) for message in video_messages):
+                hf_messages = video_messages
+            else:
+                qa_pairs = []
+        elif any(self._is_video_message(message) for message in hf_messages):
+            hf_messages = [
+                message for message in hf_messages if message["role"] == "system"
+            ] + [{
+                "role": "user",
+                "content": [
+                    item
+                    for message in hf_messages
+                    for item in message["content"]
+                    if item.get("type") == "video"
+                ],
+            }]
 
         unit = self.codec_block_size ** 2
         n_patches = int(sparse_patches.shape[0])
@@ -119,8 +123,30 @@ class AeroRealtimeCodecDataProcessor(AeroRealtimeDataProcessor):
             frame_pts=list(frame_pts),
             audio_attention_mask=audio_attention_mask,
             realtime_segments=realtime_segments,
+            qa_pairs=qa_pairs,
         )
         built["video_block_coords"] = block_coords
+
+        tail_slots = sum(
+            len(self.processor.tokenizer.encode(answer, add_special_tokens=False))
+            for _, answer in qa_pairs
+        )
+        if tail_slots:
+            chunk_mel = int(self.processor.audio_length_per_tok)
+            chunk_enc = chunk_mel // 2
+            audio_features = torch.cat(
+                [audio_features, audio_features.new_zeros((tail_slots, audio_features.shape[-2], chunk_mel))]
+            )
+            audio_attention_mask = torch.cat(
+                [audio_attention_mask, audio_attention_mask.new_ones((tail_slots, chunk_enc))]
+            )
+
+        if self.rt_pad_label_mask_ratio > 0.0:
+            labels = built["labels"]
+            rt_pad_mask = labels == self.rt_pad_id
+            if rt_pad_mask.any():
+                drop = torch.rand_like(labels, dtype=torch.float) < self.rt_pad_label_mask_ratio
+                built["labels"] = labels.masked_fill(rt_pad_mask & drop, -100)
 
         position_ids = build_sparse_mrope_position_ids(
             input_ids=built["input_ids"],
@@ -232,7 +258,7 @@ class AeroRealtimeCodecDataProcessor(AeroRealtimeDataProcessor):
         return segs
 
     # ------------------------------------------------------------------
-    # Sequence construction (sparse V(t) / A[t,t_next) interleaving)
+    # Sequence construction
     # ------------------------------------------------------------------
     def _build_codec_sequence(
         self,
@@ -242,14 +268,9 @@ class AeroRealtimeCodecDataProcessor(AeroRealtimeDataProcessor):
         frame_pts: List[float],
         audio_attention_mask: torch.Tensor,
         realtime_segments: List[Dict[str, Any]],
+        qa_pairs: List[Tuple[str, str]],
     ) -> Dict[str, Any]:
-        """Token sequence with sparse V(t) / A[t,t_next) interleaving.
-
-        One visual span per frame that has selected blocks; frames with zero
-        patches contribute only an audio interval boundary.  Audio tokens fall
-        in the half-open interval between consecutive frame timestamps and are
-        never repeated to fill an interval.
-        """
+        """Place each second of audio before that second's sparse video blocks."""
         tokenizer = self.processor.tokenizer
         video_token_id = self.video_token_id
         audio_token_id = self.audio_token_id
@@ -267,64 +288,64 @@ class AeroRealtimeCodecDataProcessor(AeroRealtimeDataProcessor):
         input_ids: List[int] = []
         anchor_placed = False
         for message in hf_messages:
-            if self._is_video_message(message):
-                if not anchor_placed:
-                    input_ids.append(video_token_id)
-                    anchor_placed = True
-                continue
-            input_ids += list(DataUtilities.apply_chat_template(self.processor, [message]))
+            rendered = DataUtilities.apply_chat_template(self.processor, [message], tokenize=False)
+            encoded = tokenizer.encode(rendered, add_special_tokens=False)
+            if self._is_video_message(message) and not anchor_placed:
+                anchor_placed = True
+            input_ids += encoded
         if not anchor_placed:
-            input_ids.insert(0, video_token_id)
+            raise ValueError("codec sample has no video message")
         anchor_pos = input_ids.index(video_token_id)
-        head = input_ids[:anchor_pos]
-        tail = input_ids[anchor_pos + 1 :]
+        if input_ids[anchor_pos - 1] != vision_start_id or input_ids[anchor_pos + 1] != vision_end_id:
+            raise ValueError("video anchor has no vision envelope")
+        head = input_ids[: anchor_pos - 1]
+        tail = input_ids[anchor_pos + 2 :]
 
         # ---- 2. Audio slot timeline ----
-        audio_enc_per_tok = int(getattr(self.processor, "audio_length_per_tok", 8))
+        audio_mel_per_tok = int(self.processor.audio_length_per_tok)
         downsample_factor = int(getattr(self.processor, "downsample_factor", 4))
         valid_audio_per_chunk = audio_attention_mask.sum(-1) // downsample_factor
         total_audio_slots = int(valid_audio_per_chunk.sum().item())
-        # Each audio token spans ``audio_enc_per_tok`` encoder frames; the
-        # encoder hop is 4 mel frames at 10ms, so one token is ~0.32s.
-        audio_token_seconds = audio_enc_per_tok * 4 * 0.01
+        feature_extractor = self.processor.feature_extractor
+        audio_token_seconds = (
+            audio_mel_per_tok * feature_extractor.hop_length / feature_extractor.sampling_rate
+        )
         audio_slot_times = [i * audio_token_seconds for i in range(total_audio_slots)]
 
-        # ---- 3. Interleave V(t_f) and A[t_f, t_{f+1}) ----
+        # ---- 3. Interleave one-second A and V windows ----
         expanded: List[int] = list(head)
         video_token_positions: List[int] = []
         video_block_coords: List[Tuple[int, int]] = []
-        audio_used = 0
+        n_windows = max(
+            int(frame_pts[-1]) + 1 if frame_pts else 0,
+            int(audio_slot_times[-1]) + 1 if audio_slot_times else 0,
+        )
+        frame_cursor = 0
+        audio_cursor = 0
         block_cursor = 0
+        for second in range(n_windows):
+            audio_end = audio_cursor
+            while audio_end < total_audio_slots and audio_slot_times[audio_end] < second + 1:
+                audio_end += 1
+            if audio_end > audio_cursor:
+                expanded.append(audio_start_id)
+                expanded.extend([audio_token_id] * (audio_end - audio_cursor))
+                expanded.append(audio_end_id)
+                audio_cursor = audio_end
 
-        for f in range(n_frames):
-            t = float(frame_pts[f])
-            t_next = float(frame_pts[f + 1]) if f + 1 < n_frames else float("inf")
-            n_blocks = int(frame_block_counts[f])
-
-            if n_blocks > 0:
-                expanded += tokenizer.encode(f"<{t:.1f} seconds>")
+            first_frame = frame_cursor
+            while frame_cursor < n_frames and frame_pts[frame_cursor] < second + 1:
+                frame_cursor += 1
+            window_blocks = sum(frame_block_counts[first_frame:frame_cursor])
+            if window_blocks:
+                expanded += tokenizer.encode(f"<{second:.1f} seconds>")
                 expanded.append(vision_start_id)
-                for _ in range(n_blocks):
+                for _ in range(window_blocks):
                     video_token_positions.append(len(expanded))
                     video_block_coords.append((block_cursor, 0))
                     expanded.append(video_token_id)
                     block_cursor += 1
                 expanded.append(vision_end_id)
-
-            if t_next == float("inf"):
-                interval_slots = total_audio_slots - audio_used
-            else:
-                interval_slots = sum(
-                    1
-                    for at in audio_slot_times[audio_used:]
-                    if t <= at < t_next
-                )
-            interval_slots = max(0, min(interval_slots, total_audio_slots - audio_used))
-            if interval_slots > 0:
-                expanded.append(audio_start_id)
-                expanded.extend([audio_token_id] * interval_slots)
-                expanded.append(audio_end_id)
-                audio_used += interval_slots
 
         expanded += list(tail)
         input_ids_t = torch.tensor(expanded, dtype=torch.long)
@@ -334,6 +355,7 @@ class AeroRealtimeCodecDataProcessor(AeroRealtimeDataProcessor):
         # ---- 4. Realtime text stream and supervision on audio slots ----
         audio_positions = (input_ids_t == audio_token_id).nonzero(as_tuple=False).reshape(-1).tolist()
         for pos in audio_positions:
+            text_stream[pos] = rt_pad_id
             labels[pos] = rt_pad_id
 
         if realtime_segments and audio_positions:
@@ -358,6 +380,26 @@ class AeroRealtimeCodecDataProcessor(AeroRealtimeDataProcessor):
                     labels[pos] = tok
                     occupied.add(idx)
 
+        if qa_pairs:
+            im_end_tokens = tokenizer.encode("<|im_end|>\n", add_special_tokens=False)
+            tail_len = len(im_end_tokens)
+            if tail_len == 0 or input_ids_t[-tail_len:].tolist() != im_end_tokens:
+                raise ValueError("normal QA video turn has no closing im_end")
+            input_ids = input_ids_t[:-tail_len].tolist()
+            text_stream_ids = text_stream[:-tail_len].tolist()
+            target = labels[:-tail_len].tolist()
+            for question, answer in qa_pairs:
+                answer_tokens = tokenizer.encode(answer, add_special_tokens=False)
+                if not answer_tokens:
+                    continue
+                question_tokens = tokenizer.encode(question, add_special_tokens=False) if question else []
+                input_ids += question_tokens + [audio_start_id] + [audio_token_id] * len(answer_tokens) + [audio_end_id]
+                text_stream_ids += question_tokens + [audio_start_id] + answer_tokens + [audio_end_id]
+                target += [-100] * (len(question_tokens) + 1) + answer_tokens + [-100]
+            input_ids_t = torch.tensor(input_ids + im_end_tokens, dtype=torch.long)
+            text_stream = torch.tensor(text_stream_ids + im_end_tokens, dtype=torch.long)
+            labels = torch.tensor(target + [-100] * tail_len, dtype=torch.long)
+
         return {
             "input_ids": input_ids_t,
             "text_stream_ids": text_stream,
@@ -372,11 +414,3 @@ class AeroRealtimeCodecDataProcessor(AeroRealtimeDataProcessor):
         if isinstance(content, list):
             return any(isinstance(i, dict) and i.get("type") == "video" for i in content)
         return False
-
-
-def _count_audio(tokens: List[int], audio_token_id: int) -> int:
-    return sum(1 for t in tokens if t == audio_token_id)
-
-
-def _audio_end(t_next: float, end_time: float) -> float:
-    return t_next if t_next != float("inf") else end_time
