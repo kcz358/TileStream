@@ -30,6 +30,9 @@ _TASKS_DIR = Path(__file__).resolve().parent / "tasks"
 def _build_client(config: dict[str, Any]) -> PooledModelClient:
     backend_type = config["type"]
     model_args = dict(config.get("model_args") or {})
+    model_variant = config.get("model_variant", "regular")
+    codec_sample_fps = config.get("codec_sample_fps", 1.0)
+    codec_audio_chunk_ms = config.get("codec_audio_chunk_ms", 80.0)
     model = model_args.pop("model", None)
     if not model:
         raise ValueError("eval_config.backend.model_args.model is required")
@@ -57,6 +60,9 @@ def _build_client(config: dict[str, Any]) -> PooledModelClient:
                 model=model,
                 max_concurrency=max_concurrency,
                 engine_args=model_args,
+                model_variant=model_variant,
+                codec_sample_fps=codec_sample_fps,
+                codec_audio_chunk_ms=codec_audio_chunk_ms,
             )
         else:
             raise ValueError(f"unsupported backend type: {backend_type!r}")

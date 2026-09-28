@@ -132,14 +132,6 @@ def _mcq_prompt(question: str, options: list[str]) -> str:
     return MCQ_WITHOUT_OPTIONS_TEMPLATE.format(question) + "\n\nAnswer:"
 
 
-def _extract_choice(response: Any) -> str | None:
-    """Lenient first-character match (the official scorer compares the full string)."""
-    if response is None:
-        return None
-    text = str(response)
-    return text[0] if text else None
-
-
 def _default_cache_root() -> str:
     hf_home = os.path.expanduser(os.getenv("HF_HOME", "~/.cache/huggingface"))
     return os.path.join(hf_home, "streamingbench")
@@ -305,7 +297,7 @@ class StreamingBenchTask(SandboxTask):
 
     def _mcq_record(self, doc: dict[str, Any], response: Any) -> dict[str, Any]:
         target = doc.get("answer")
-        choice = _extract_choice(response)
+        choice = str(response) if response else None
         return {
             "question_id": doc["question_id"],
             "task_type": doc["task_type"],
@@ -313,7 +305,7 @@ class StreamingBenchTask(SandboxTask):
             "response": response,
             "choice": choice,
             "ground_truth": target,
-            "correct": bool(choice is not None and target is not None and choice == str(target).strip()),
+            "correct": bool(choice is not None and target is not None and choice == str(target)),
             "time_stamp": doc.get("time_stamp"),
             "frames_required": doc.get("frames_required"),
         }
@@ -360,7 +352,7 @@ class StreamingBenchSandbox(BaseSandbox):
     def _generation(self) -> dict[str, Any]:
         return copy.deepcopy(self._task.config.generation_kwargs or {})
 
-    def _request(self, clip: str | None, prompt: str) -> ModelRequest:
+    def _request(self, clip: str | dict[str, Any] | None, prompt: str) -> ModelRequest:
         visuals = [clip] if clip else []
         messages = ConfigurableMessagesTask._build_user_turn(visuals, prompt)
         return ModelRequest(
@@ -370,11 +362,12 @@ class StreamingBenchSandbox(BaseSandbox):
             payload={"messages": messages},
             generation=self._generation(),
             capability="chat",
-            metadata={"kind": self.kind},
+            metadata={"kind": self.kind, "streaming_decision": self.kind == "proactive"},
         )
 
-    async def _clip(self, start: int | float, end: int | float) -> str:
-        return await asyncio.to_thread(self._task.media.clip, self._video_path, start, end)
+    async def _clip(self, start: int | float, end: int | float) -> dict[str, Any]:
+        begin = int(start)
+        return {"url": self._video_path, "video_start": begin, "video_end": max(begin + 1, int(end))}
 
     async def _next_request(self) -> ModelRequest | None:
         if self.kind == "proactive":
@@ -557,6 +550,7 @@ def streamingbench_mcq_acc(items: list[Any], args=None) -> dict[str, Any]:
             records.extend(item)
         elif item is not None:
             records.append(item)
+    records = [record for record in records if record.get("response")]
     total = len(records)
     correct = sum(1 for record in records if record.get("correct"))
     by_type: dict[str, dict[str, int]] = {}

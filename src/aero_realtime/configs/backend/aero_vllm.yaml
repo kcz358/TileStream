@@ -8,8 +8,8 @@ model_args:
   max_num_seqs: 1
   enforce_eager: true
   limit_mm_per_prompt:
-    video: 1
-    audio: 1
+    video: 4096
+    audio: 4096
   mm_processor_cache_gb: 0
 replicas:
   - replica_id: aero-vllm-0

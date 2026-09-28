@@ -33,7 +33,7 @@ from dataclasses import dataclass, field
 from typing import TypeAlias
 
 from aero_realtime.eval.api.client import ModelClient
-from aero_realtime.eval.api.request import ModelRequest
+from aero_realtime.eval.api.request import ModelRequest, PreparedRequest
 from aero_realtime.eval.api.sandbox import (
     Sandbox,
     SandboxResult,
@@ -45,11 +45,8 @@ from aero_realtime.eval.api.task import SandboxTask
 SandboxSpecSource: TypeAlias = Iterable[SandboxSpec] | Iterator[SandboxSpec]
 SampleCallback: TypeAlias = Callable[[SandboxSpec, SandboxResult], Awaitable[None] | None]
 
-_READY_POLL_INTERVAL = 0.01
-_READY_TIMEOUT = 60.0
-
 _PrepareItem: TypeAlias = tuple[SandboxSpec, Sandbox | None]
-_ReadyItem: TypeAlias = tuple[SandboxSpec, Sandbox, ModelRequest]
+_ReadyItem: TypeAlias = tuple[SandboxSpec, Sandbox, ModelRequest | PreparedRequest]
 
 
 @dataclass
@@ -202,7 +199,7 @@ class SandboxScheduler:
         self,
         spec: SandboxSpec,
         sandbox: Sandbox,
-        request: ModelRequest,
+        request: ModelRequest | PreparedRequest,
         outcome: RunOutcome,
     ) -> None:
         try:
@@ -255,23 +252,12 @@ class SandboxScheduler:
         await self._close_sandbox(sandbox)
         self._release_slot()
 
-    async def _produce_request(self, sandbox: Sandbox) -> ModelRequest | None:
+    async def _produce_request(self, sandbox: Sandbox) -> ModelRequest | PreparedRequest | None:
         while not sandbox.done():
-            request = await self._next_request(sandbox)
+            request = await sandbox.prepare_request(self._client)
             if request is not None:
                 return request
         return None
-
-    async def _next_request(self, sandbox: Sandbox) -> ModelRequest | None:
-        request = await sandbox.next_request()
-        if request is not None:
-            return request
-        ready = getattr(sandbox, "wait_ready", None)
-        if callable(ready):
-            await ready(timeout=_READY_TIMEOUT)
-            return await sandbox.next_request()
-        await asyncio.sleep(_READY_POLL_INTERVAL)
-        return await sandbox.next_request()
 
     async def _queue_get(self, queue: asyncio.Queue) -> object | None:
         getter = asyncio.ensure_future(queue.get())

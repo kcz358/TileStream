@@ -1,9 +1,6 @@
 # @package eval_config.task
 names:
-  - streamarena_rtp
-  - streamarena_hr
-  - streamarena_tool
-  - streamarena_pro
+  - streamarena
 limit: null
 offset: 0
 sandbox:
@@ -33,4 +30,3 @@ result_processor:
   #       api_key: null
   #       max_concurrency: 8
   args: {}
-

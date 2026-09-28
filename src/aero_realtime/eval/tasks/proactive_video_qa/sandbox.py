@@ -102,18 +102,17 @@ def _default_cache_root() -> str:
     return os.path.join(hf_home, "proactive_video_qa")
 
 
-def parse_answer_state(response: str) -> tuple[bool, str]:
-    """Parse the released no/same/new answer-state protocol.
-
-    Returns ``(emit, content)`` where ``emit`` is True only when the model
-    produced a new answer that should be appended to the trajectory. Replies
-    that are not answerable or repeat the previous answer emit nothing, because
-    the previous answer is already in the trajectory.
-    """
+def parse_answer_state(response: str, previous_answer: str = "") -> tuple[bool, str]:
+    """Return newly emitted content using the released OpenAI reply branches."""
     splits = [line.strip() for line in str(response or "").split("\n") if line.strip()]
-    if len(splits) <= 1:
-        return False, ""
-    return True, "\n".join(splits[1:])
+    if len(splits) == 1:
+        if splits[0] in ("I have no answer.", "I have no new answer."):
+            return False, ""
+        if splits[0] == "I have the same answer.":
+            return bool(previous_answer), previous_answer
+    if len(splits) > 1:
+        return True, "\n".join(splits[1:])
+    return False, ""
 
 
 class ProactiveVideoQATask(SandboxTask):
@@ -293,9 +292,7 @@ class ProactiveVideoQASandbox(BaseSandbox):
         if self._chunk_index >= len(self._chunks):
             return None
         start_sec, end_sec = self._chunks[self._chunk_index]
-        clip = await asyncio.to_thread(
-            self._task.media.clip, self._video_path, start_sec, end_sec
-        )
+        clip = {"url": self._video_path, "video_start": start_sec, "video_end": end_sec}
         # The released openai_api baseline uses the first-turn prompts while no
         # answer has been emitted and the previous-turn prompts afterwards.
         system, user_input = self._prompt(start_sec, end_sec, is_first=not self._previous_answer)
@@ -311,6 +308,7 @@ class ProactiveVideoQASandbox(BaseSandbox):
             metadata={
                 "domain": self._task.domain,
                 "video_span": [start_sec, end_sec],
+                "streaming_decision": True,
             },
         )
 
@@ -319,7 +317,7 @@ class ProactiveVideoQASandbox(BaseSandbox):
             self._state = SandboxState.FAILED
             return
         start_sec, end_sec = self._chunks[self._chunk_index]
-        emit, content = parse_answer_state(response.output or "")
+        emit, content = parse_answer_state(response.output or "", self._previous_answer)
         if emit and content:
             self._emitted.append({"time": float(end_sec), "content": content})
             self._previous_answer = content

@@ -17,6 +17,9 @@ class BackendCapacity:
 
 
 class ModelBackend(ABC):
+    async def prepare_request(self, request: ModelRequest) -> ModelRequest:
+        return request
+
     @property
     @abstractmethod
     def capabilities(self) -> frozenset[str]: ...

@@ -53,6 +53,7 @@ from aero_realtime.eval.tasks.streamarena.media import (
 STREAMARENA_METRIC = "streamarena_score"
 
 QTYPE_BY_TASK = {
+    "streamarena": None,
     "streamarena_rtp": "RTP",
     "streamarena_hr": "HR",
     "streamarena_tool": "Tool",
@@ -288,15 +289,16 @@ class StreamArenaTask(SandboxTask):
         return dict(self._sandbox_config)
 
     @property
-    def qtype(self) -> str:
+    def qtype(self) -> str | None:
         name = str(self.config.task or "")
-        qtype = QTYPE_BY_TASK.get(name)
-        if qtype is None:
+        if name not in QTYPE_BY_TASK:
             raise ValueError(f"unrecognized StreamArena task: {name!r}")
-        return qtype
+        return QTYPE_BY_TASK[name]
 
     @property
     def kind(self) -> str:
+        if self.qtype is None:
+            return "mixed"
         return "proactive" if self.qtype == "Pro" else "ordinary"
 
     @property
@@ -388,6 +390,8 @@ class StreamArenaTask(SandboxTask):
         model = self._sandbox_config.get("model")
         if not model:
             raise ValueError("StreamArenaTask requires sandbox.model")
+        if self.kind == "mixed":
+            return StreamArenaSessionSandbox(self, spec, model)
         return StreamArenaSandbox(self, spec, model)
 
     def process_sandbox_result(self, spec: SandboxSpec, result: SandboxResult) -> dict[str, Any]:
@@ -399,7 +403,9 @@ class StreamArenaTask(SandboxTask):
         return {STREAMARENA_METRIC: records}
 
     def _native_record(self, doc: dict[str, Any], turn: dict[str, Any]) -> dict[str, Any]:
-        qtype = self.qtype
+        qtype = _normalize_qtype(doc.get("qtype")) if self.qtype is None else self.qtype
+        if qtype not in QTYPE_CODE:
+            raise ValueError(f"unsupported StreamArena qtype: {doc.get('qtype')!r}")
         code = QTYPE_CODE[qtype]
         qid = int(doc["qid"])
         ask_sec = parse_time_to_seconds(doc.get("ask_sec"))
@@ -487,6 +493,7 @@ class StreamArenaSandbox(BaseSandbox):
         self._model = model
         self.kind = task.kind
         self._group: list[int] = []
+        self._ordinary_group: list[int] = []
         self._video_path: str | None = None
 
         self._turn_index = 0
@@ -506,6 +513,7 @@ class StreamArenaSandbox(BaseSandbox):
     async def _prepare(self) -> None:
         dataset = self._task.dataset[self.spec.split]
         self._group = self._task._group_for_doc(self.spec.doc_id)
+        self._ordinary_group = self._group
         self._video_path = await asyncio.to_thread(self._task.media.video_path, str(dataset[self._group[0]]["video_id"]))
         if self.kind == "proactive":
             self._pro_begin()
@@ -516,7 +524,7 @@ class StreamArenaSandbox(BaseSandbox):
     def _generation(self) -> dict[str, Any]:
         return copy.deepcopy(self._task.config.generation_kwargs or {})
 
-    def _request(self, visuals: list[str], prompt: str, *, suffix: str = "") -> ModelRequest:
+    def _request(self, visuals: list[str | dict[str, Any]], prompt: str, *, suffix: str = "") -> ModelRequest:
         messages = [{"role": "system", "content": SYSTEM_PROMPT}]
         messages.extend(ConfigurableMessagesTask._build_user_turn(visuals, prompt))
         return ModelRequest(
@@ -526,11 +534,13 @@ class StreamArenaSandbox(BaseSandbox):
             payload={"messages": messages},
             generation=self._generation(),
             capability="chat",
-            metadata={"kind": self.kind, "qtype": self._task.qtype},
+            metadata={"kind": self.kind, "qtype": self._task.qtype, "streaming_decision": True},
         )
 
-    async def _clip(self, start: float, end: float) -> str:
-        return await asyncio.to_thread(self._task.media.clip, self._video_path, start, end)
+    async def _clip(self, start: float, end: float) -> dict[str, Any]:
+        begin = int(start)
+        stop = max(begin + 1, int(end))
+        return {"url": self._video_path, "video_start": begin, "video_end": stop}
 
     async def _next_request(self) -> ModelRequest | None:
         if self.kind == "proactive":
@@ -538,7 +548,7 @@ class StreamArenaSandbox(BaseSandbox):
         return await self._ordinary_request()
 
     async def _ordinary_request(self) -> ModelRequest | None:
-        if self._turn_index >= len(self._group):
+        if self._turn_index >= len(self._ordinary_group):
             return None
         if not self._base_messages:
             self._base_messages = await self._build_ordinary_messages(self._turn_index)
@@ -560,10 +570,11 @@ class StreamArenaSandbox(BaseSandbox):
         )
 
     async def _build_ordinary_messages(self, turn_index: int) -> list[dict[str, Any]]:
-        docs = [self._doc(doc_id) for doc_id in self._group]
+        docs = [self._doc(doc_id) for doc_id in self._ordinary_group]
         asks = [parse_time_to_seconds(doc["ask_sec"]) or 0.0 for doc in docs]
         messages: list[dict[str, Any]] = [{"role": "system", "content": SYSTEM_PROMPT}]
-        history = [turn["model_answer"] for turn in self._turns]
+        ordinary_qids = {int(doc["qid"]) for doc in docs}
+        history = [turn["model_answer"] for turn in self._turns if int(turn["qid"]) in ordinary_qids]
         for j in range(turn_index + 1):
             start = 0.0 if j == 0 else asks[j - 1]
             end = asks[j]
@@ -665,7 +676,7 @@ class StreamArenaSandbox(BaseSandbox):
             self._tool_round += 1
             return
         answer = parsed["answer"] or text.strip()
-        doc = self._doc(self._group[self._turn_index])
+        doc = self._doc(self._ordinary_group[self._turn_index])
         self._turns.append(
             {
                 "qid": int(doc["qid"]),
@@ -708,6 +719,161 @@ class StreamArenaSandbox(BaseSandbox):
 
     def _request_id(self, suffix: str) -> str:
         return f"{self.sandbox_id}:{suffix or '0'}"
+
+
+class StreamArenaSessionSandbox(StreamArenaSandbox):
+    """Run all question types on one video's shared timeline."""
+
+    def __init__(self, task: StreamArenaTask, spec: SandboxSpec, model: str) -> None:
+        super().__init__(task, spec, model)
+        self._next_question = 0
+        self._active_watches: dict[int, dict[str, Any]] = {}
+        self._pending_kind = ""
+        self._pending_qid = 0
+        self._pending_time = 0.0
+
+    async def _prepare(self) -> None:
+        await super()._prepare()
+        self._ordinary_group = [
+            doc_id for doc_id in self._group
+            if _normalize_qtype(self._doc(doc_id).get("qtype")) != "Pro"
+        ]
+
+    def _arm_watch(self, doc_id: int, ask_time: float) -> None:
+        doc = self._doc(doc_id)
+        ref_time = parse_time_to_seconds(doc.get("ref_sec"))
+        window = float(self._task._option("proactive_window", 30.0))
+        qid = int(doc["qid"])
+        self._active_watches[qid] = {
+            "doc_id": doc_id,
+            "next_poll": ask_time,
+            "deadline": max(ask_time, ref_time if ref_time is not None else ask_time) + window,
+            "first": True,
+        }
+
+    def _finish_watch(self, qid: int, answer: str = "") -> None:
+        watch = self._active_watches.pop(qid)
+        messages = (
+            [{"text": answer, "start_vid_ts": self._pending_time, "vid_ts": self._pending_time}]
+            if answer else []
+        )
+        self._turns.append({
+            "qid": qid,
+            "model_answer": answer,
+            "proactive_msgs": messages,
+            "missed": not messages,
+            "ask_sec": parse_time_to_seconds(self._doc(watch["doc_id"])["ask_sec"]) or 0.0,
+        })
+
+    def _next_event(self) -> tuple[float, str, int] | None:
+        candidates: list[tuple[float, str, int]] = []
+        if self._next_question < len(self._group):
+            doc_id = self._group[self._next_question]
+            ask = parse_time_to_seconds(self._doc(doc_id)["ask_sec"]) or 0.0
+            candidates.append((ask, "ask", doc_id))
+        for qid, watch in self._active_watches.items():
+            candidates.append((watch["next_poll"], "poll", qid))
+        return min(candidates, default=None)
+
+    async def _next_request(self) -> ModelRequest | None:
+        if self._base_messages:
+            self._pending_kind = "ordinary"
+            return await self._ordinary_request()
+        while (event := self._next_event()) is not None:
+            event_time, kind, value = event
+            if kind == "ask":
+                self._next_question += 1
+                doc = self._doc(value)
+                if _normalize_qtype(doc.get("qtype")) == "Pro":
+                    self._arm_watch(value, event_time)
+                    continue
+                self._pending_kind = "ordinary"
+                return await self._ordinary_request()
+            watch = self._active_watches[value]
+            if event_time > watch["deadline"]:
+                self._finish_watch(value)
+                continue
+            doc = self._doc(watch["doc_id"])
+            warmup = float(self._task._option("proactive_warmup", 2.0))
+            interval = float(self._task._option("proactive_interval", 1.0))
+            start = max(0.0, event_time - (warmup if watch["first"] else interval))
+            watch["first"] = False
+            self._pending_kind = "proactive"
+            self._pending_qid = value
+            self._pending_time = event_time
+            clip = await self._clip(start, event_time)
+            prompt = PROACTIVE_TEMPLATE.format(question=doc.get("question", ""))
+            history = sorted(
+                (turn for turn in self._turns if turn.get("model_answer") and (
+                    turn.get("proactive_msgs", [{}])[0].get("vid_ts", turn.get("ask_sec", 0)) <= event_time
+                )),
+                key=lambda turn: (
+                    turn.get("proactive_msgs", [{}])[0].get("vid_ts", turn.get("ask_sec", 0)),
+                    turn["qid"],
+                ),
+            )
+            if history:
+                prompt += "\nPrior dialogue:\n" + "\n".join(
+                    f"{self._question_for_qid(turn['qid'])}: {turn['model_answer']}" for turn in history
+                )
+            return self._request([clip], prompt, suffix=f"pro{value}:{event_time:g}")
+        return None
+
+    def _question_for_qid(self, qid: int) -> str:
+        for doc_id in self._group:
+            doc = self._doc(doc_id)
+            if int(doc["qid"]) == qid:
+                return str(doc.get("question", ""))
+        return ""
+
+    async def _build_ordinary_messages(self, turn_index: int) -> list[dict[str, Any]]:
+        messages = await super()._build_ordinary_messages(turn_index)
+        current_doc = self._doc(self._ordinary_group[turn_index])
+        current_time = parse_time_to_seconds(current_doc["ask_sec"]) or 0.0
+        context: list[str] = []
+        prior_notifications = [
+            turn for turn in self._turns
+            if turn.get("proactive_msgs") and turn["proactive_msgs"][0]["vid_ts"] <= current_time
+        ]
+        if prior_notifications:
+            context.append("Earlier notifications:\n" + "\n".join(
+                f"{self._question_for_qid(turn['qid'])}: {turn['model_answer']}"
+                for turn in prior_notifications
+            ))
+        watches = [
+            self._question_for_qid(qid)
+            for qid, watch in self._active_watches.items()
+            if (parse_time_to_seconds(self._doc(watch["doc_id"])["ask_sec"]) or 0.0) <= current_time
+        ]
+        if watches:
+            context.append("Active notification requests:\n" + "\n".join(watches))
+        if context:
+            messages.insert(-1, {"role": "user", "content": "\n".join(context)})
+        return messages
+
+    async def _apply_response(self, response: ModelResponse) -> None:
+        if response.error is not None:
+            self._state = SandboxState.FAILED
+            return
+        if self._pending_kind == "ordinary":
+            await self._apply_ordinary(response.output or "")
+            if not self._base_messages:
+                turn = self._turns[-1]
+                doc = self._doc(self._ordinary_group[self._turn_index - 1])
+                turn["ask_sec"] = parse_time_to_seconds(doc["ask_sec"]) or 0.0
+        else:
+            qid = self._pending_qid
+            spoke, answer = _parse_proactive(response.output or "")
+            if spoke and answer:
+                self._finish_watch(qid, answer)
+            else:
+                watch = self._active_watches[qid]
+                watch["next_poll"] = self._pending_time + float(self._task._option("proactive_interval", 1.0))
+                if self._pending_time >= watch["deadline"]:
+                    self._finish_watch(qid)
+
+    def _done(self) -> bool:
+        return self._next_question >= len(self._group) and not self._active_watches and not self._base_messages
 
 
 class StreamArenaResultProcessor(ResultProcessor):
@@ -778,7 +944,10 @@ def streamarena_score(items: list[Any], args=None) -> dict[str, Any]:
     score_sum = sum(float(record.get("judge_score") or 0.0) for record in scored)
     failed = sum(1 for record in records if record.get("gate"))
     unjudged = total - len(scored)
-    by_qtype: dict[str, dict[str, Any]] = {}
+    by_qtype: dict[str, dict[str, Any]] = {
+        qtype: {"total": 0, "scored": 0, "score": 0.0}
+        for qtype in ("RTP", "HR", "Tool", "Pro")
+    }
     for record in records:
         bucket = by_qtype.setdefault(
             str(record.get("qtype_public")), {"total": 0, "scored": 0, "score": 0.0}
@@ -788,6 +957,7 @@ def streamarena_score(items: list[Any], args=None) -> dict[str, Any]:
             bucket["scored"] += 1
             bucket["score"] += float(record.get("judge_score") or 0.0)
     for bucket in by_qtype.values():
+        bucket["unjudged"] = bucket["total"] - bucket["scored"]
         bucket["accuracy"] = bucket["score"] / bucket["scored"] if bucket["scored"] else None
     result: dict[str, Any] = {
         "total": total,
@@ -801,6 +971,13 @@ def streamarena_score(items: list[Any], args=None) -> dict[str, Any]:
     # omitted rather than reported as 0.
     if scored:
         result["accuracy"] = score_sum / len(scored)
+    result["overall"] = {
+        "total": total,
+        "scored": len(scored),
+        "unjudged": unjudged,
+        "score": score_sum,
+        "accuracy": score_sum / len(scored) if scored else None,
+    }
     return result
 
 

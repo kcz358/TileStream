@@ -8,13 +8,15 @@ forbid requests after completion.
 
 from __future__ import annotations
 
+import asyncio
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
 
-from aero_realtime.eval.api.request import ModelRequest
+from aero_realtime.eval.api.request import ModelRequest, PreparedRequest
 from aero_realtime.eval.api.response import ModelResponse
+from aero_realtime.eval.api.client import ModelClient
 
 
 @dataclass(frozen=True)
@@ -46,6 +48,17 @@ class Sandbox(ABC):
 
     @abstractmethod
     async def next_request(self) -> ModelRequest | None: ...
+
+    async def prepare_request(self, client: ModelClient) -> ModelRequest | PreparedRequest | None:
+        request = await self.next_request()
+        if request is None and not self.done():
+            ready = getattr(self, "wait_ready", None)
+            if callable(ready):
+                await ready(timeout=60.0)
+            else:
+                await asyncio.sleep(0.01)
+            request = await self.next_request()
+        return await client.prepare_request(request) if request is not None else None
 
     @abstractmethod
     async def apply_response(self, response: ModelResponse) -> None: ...

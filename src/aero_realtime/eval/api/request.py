@@ -17,3 +17,9 @@ class ModelRequest:
     session_id: str | None = None
     capability: str = "chat"
     metadata: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class PreparedRequest:
+    request: ModelRequest
+    replica_id: str

@@ -33,7 +33,7 @@ This prints the fully resolved configuration without running an evaluation.
 Two config groups are selectable on the command line:
 
 ```text
-backend=openai_compatible | aero_vllm
+backend=openai_compatible | aero_vllm | aero_vllm_codec
 task=ovobench | streamingbench | streamarena | proactive_video_qa | omnimmi
 ```
 
@@ -45,6 +45,23 @@ task=ovobench | streamingbench | streamarena | proactive_video_qa | omnimmi
   `max_model_len`, `gpu_memory_utilization`, `max_num_seqs`, `enforce_eager`,
   `limit_mm_per_prompt`, `mm_processor_cache_gb`); replicas carry only
   `replica_id` and `max_concurrency`.
+- `src/aero_realtime/configs/backend/aero_vllm_codec.yaml` — in-process codec
+  model. It selects `model_variant: codec`, enables `enable_mm_embeds`, and uses
+  the codec example's `max_model_len: 131072` default.
+
+For known history and media before a question, AeroVLLM fuses media chunks
+into one prefill, then streams silence chunks to decode the answer. Proactive
+requests that must decide whether to speak still use successive 80 ms chunks.
+Videos without an audio track use silent audio.
+It also accepts `stream` requests with an async `payload["chunks"]` iterator.
+Each chunk contains a 16 kHz mono float32 `audio` waveform and may
+contain `timestamp`, `text`, and `video`. The `video` value is the sparse patch
+mapping produced by the codec preprocessing step in vLLM's
+`examples/generate/multimodal/aero_realtime/codec_utils.py` (`CodecVideo.items`):
+`pixel_values_videos`, `video_patch_positions`,
+`video_frame_patch_counts`, `video_source_grid_hw`, `video_frame_pts`,
+`video_num_patches`, and `video_num_frames`. Raw frames and clip paths are not
+codec stream inputs. Chat requests may include multiple video ranges.
 
 An external config tree can be used with the standard Hydra flags:
 
@@ -127,7 +144,7 @@ group that selects it is `src/aero_realtime/configs/task/<group>.yaml`.
 | --- | --- | --- |
 | `ovobench` | `ovo_realtime`, `ovo_backward`, `ovo_forward` | `tasks/ovobench/ovobench.yaml` |
 | `streamingbench` | `real_time_visual_understanding`, `sequential_question_answering`, `contextual_understanding`, `omni_source_understanding`, `proactive_output` | `tasks/streamingbench/streamingbench.yaml` |
-| `streamarena` | `streamarena_rtp`, `streamarena_hr`, `streamarena_tool`, `streamarena_pro` | `tasks/streamarena/streamarena.yaml` |
+| `streamarena` | `streamarena` (one complete video session per sandbox) | `tasks/streamarena/streamarena.yaml` |
 | `proactive_video_qa` | `proactive_video_qa_web`, `proactive_video_qa_ego`, `proactive_video_qa_tv`, `proactive_video_qa_vad` | `tasks/proactive_video_qa/proactive_video_qa.yaml` |
 | `omnimmi` | `action_prediction`, `dynamic_state_grounding`, `multiturn_dependency_reasoning`, `speaker_identification`, `proactive_alerting`, `proactive_turntaking` | `tasks/omnimmi/omnimmi.yaml` |
 
@@ -165,10 +182,11 @@ root) and `media_root` (OmniMMI media override, equivalent to `archive_dir`).
 They are not reachable through `eval_config.task.sandbox`; edit the benchmark
 YAML under `src/aero_realtime/eval/tasks/<benchmark>/` to change them.
 
-For correct offline loading, the LMMs-Eval datasets cache must stay on the
-filesystem that holds the downloaded datasets. When `HF_HOME` sits on a remote
-filesystem (such as Lustre), LMMs-Eval relocates the datasets cache to
-node-local scratch, which misses offline snapshots. Point it explicitly:
+LMMs-Eval detects when `$HF_HOME/datasets` is on a remote filesystem such as
+Lustre and redirects the processed Hugging Face datasets cache to node-local
+scratch (`/tmp/lmms_eval_hf_datasets/$USER` by default). This does not move
+the Hub cache under `$HF_HOME/hub` or benchmark media under `$HF_HOME/<task>`.
+To reuse an existing processed datasets cache on Lustre, set:
 
 ```bash
 export LMMS_EVAL_DATASETS_CACHE="$HF_HOME/datasets"

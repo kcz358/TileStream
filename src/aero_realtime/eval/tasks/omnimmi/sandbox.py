@@ -349,9 +349,8 @@ class OmniMMISandbox(BaseSandbox):
         self._stream_started = False
         self._stream_source: str | None = None
         self._stream_times: list[float] = []
-        self._prefix_segments: list[str] = []
         self._prefix_end = 0
-        self._prefix_path: str | None = None
+        self._prefix_path: str | dict[str, Any] | None = None
 
     async def _prepare(self) -> None:
         self._doc = self._task.dataset[self.spec.split][self.spec.doc_id]
@@ -362,20 +361,8 @@ class OmniMMISandbox(BaseSandbox):
     async def _source(self, filename: str) -> str:
         return await asyncio.to_thread(self._task.media.source_path, self._task.media_dir, filename)
 
-    async def _clip(self, source: str, start: float, end: float) -> str:
-        return await asyncio.to_thread(
-            self._task.media.clip, source, start, end, media_dir=self._task.media_dir
-        )
-
-    async def _segment(self, source: str, start: float, end: float) -> str:
-        return await asyncio.to_thread(
-            self._task.media.segment, source, start, end, media_dir=self._task.media_dir
-        )
-
-    async def _prefix(self, source: str, end: float, segments: list[str]) -> str:
-        return await asyncio.to_thread(
-            self._task.media.prefix, source, end, segments, media_dir=self._task.media_dir
-        )
+    async def _clip(self, source: str, start: float, end: float) -> dict[str, Any]:
+        return {"url": source, "video_start": int(start), "video_end": max(int(start) + 1, int(end))}
 
     async def _duration(self, source: str) -> float:
         return await asyncio.to_thread(self._task.media.video_length_seconds, source)
@@ -392,7 +379,7 @@ class OmniMMISandbox(BaseSandbox):
                 query += f"{key}\n{value}\n"
         return query
 
-    def _request(self, clip: str | None, text: str, *, suffix: str) -> ModelRequest:
+    def _request(self, clip: str | dict[str, Any] | None, text: str, *, suffix: str) -> ModelRequest:
         visuals = [clip] if clip else []
         messages = ConfigurableMessagesTask._build_user_turn(visuals, text)
         return ModelRequest(
@@ -465,20 +452,12 @@ class OmniMMISandbox(BaseSandbox):
             self._stream_end = duration
             self._stream_time = min(interval, duration) if duration > 0 else 0.0
             self._stream_started = True
-        # Only the newly appended tail segment is encoded; the visible prefix is
-        # the stream-copy concat of previously encoded segments, so polling never
-        # re-encodes the full prefix. Boundaries are integer seconds, matching
-        # the released frame-stepped cadence and the recorder's response times.
         start = int(self._prefix_end)
         end = int(self._stream_time)
         if end <= start:
             end = start + 1
-        tail = await self._segment(self._stream_source, start, end)
-        self._prefix_segments.append(tail)
         self._prefix_end = end
-        self._prefix_path = await self._prefix(
-            self._stream_source, end, self._prefix_segments
-        )
+        self._prefix_path = {"url": self._stream_source, "video_start": 0, "video_end": end}
         text = PROACTIVE_ALERT_TEMPLATE.format(question=self._doc["question"])
         return self._request(self._prefix_path, text, suffix=f"pa{int(self._stream_time)}")
 

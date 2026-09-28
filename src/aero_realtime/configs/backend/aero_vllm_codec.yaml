@@ -1,0 +1,20 @@
+# @package eval_config.backend
+type: aero_vllm
+model_variant: codec
+codec_sample_fps: 1.0
+codec_audio_chunk_ms: 80.0
+model_args:
+  model: null
+  tensor_parallel_size: 1
+  max_model_len: 131072
+  gpu_memory_utilization: 0.8
+  max_num_seqs: 1
+  enforce_eager: true
+  limit_mm_per_prompt:
+    video: 4096
+    audio: 4096
+  mm_processor_cache_gb: 0
+  enable_mm_embeds: true
+replicas:
+  - replica_id: aero-vllm-codec-0
+    max_concurrency: 1

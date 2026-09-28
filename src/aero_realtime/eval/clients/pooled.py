@@ -9,7 +9,7 @@ from typing import Sequence
 
 from aero_realtime.eval.api.backend import ModelBackend
 from aero_realtime.eval.api.client import ModelClient
-from aero_realtime.eval.api.request import ModelRequest
+from aero_realtime.eval.api.request import ModelRequest, PreparedRequest
 from aero_realtime.eval.api.response import ModelResponse
 
 SESSION_CLOSE_CAPABILITY = "session_close"
@@ -96,16 +96,32 @@ class PooledModelClient(ModelClient):
     def session_affinity(self) -> dict[str, str]:
         return dict(self._affinity)
 
-    async def execute(self, request: ModelRequest) -> ModelResponse:
+    async def prepare_request(self, request: ModelRequest) -> PreparedRequest:
         if self._closed:
             raise ReplicaClosedError("PooledModelClient is closed")
+        state, _ = self._select(request, request.session_id)
+        prepared = await state.backend.prepare_request(request)
+        return PreparedRequest(request=prepared, replica_id=state.replica_id)
+
+    async def execute(self, request: ModelRequest | PreparedRequest) -> ModelResponse:
+        if self._closed:
+            raise ReplicaClosedError("PooledModelClient is closed")
+
+        prepared = request if isinstance(request, PreparedRequest) else None
+        request = prepared.request if prepared is not None else request
 
         session_id = request.session_id
         close_request = (
             request.capability == SESSION_CLOSE_CAPABILITY and session_id is not None
         )
 
-        state, is_new_session = self._select(request, session_id)
+        if prepared is None:
+            state, is_new_session = self._select(request, session_id)
+        else:
+            state = self._by_id[prepared.replica_id]
+            if state.closed or not state.healthy:
+                raise ReplicaClosedError(f"replica {state.replica_id!r} is unavailable")
+            is_new_session = session_id is not None and session_id not in self._affinity
         await state.semaphore.acquire()
         state.in_flight += 1
         if is_new_session:
