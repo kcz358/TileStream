@@ -23,6 +23,9 @@ from lmms_engine.mapping_func import (
 
 from .models.aero_realtime_codec.configuration_aero_realtime_codec import AeroRealtimeCodecConfig
 from .models.aero_realtime_codec.modeling_aero_realtime_codec import AeroRealtimeCodecForConditionalGeneration
+from .models.aero_realtime_stream import (
+    AeroRealtimeStreamConfig, AeroRealtimeStreamForConditionalGeneration,
+)
 
 _REGISTERED = False
 
@@ -34,6 +37,8 @@ def register_model_and_config() -> None:
     try:
         AutoConfig.register(AeroRealtimeCodecConfig.model_type, AeroRealtimeCodecConfig, exist_ok=True)
         AutoModelForCausalLM.register(AeroRealtimeCodecConfig, AeroRealtimeCodecForConditionalGeneration, exist_ok=True)
+        AutoConfig.register(AeroRealtimeStreamConfig.model_type, AeroRealtimeStreamConfig, exist_ok=True)
+        AutoModelForCausalLM.register(AeroRealtimeStreamConfig, AeroRealtimeStreamForConditionalGeneration, exist_ok=True)
     except Exception:
         # ``register`` with exist_ok handles repeats; never fail the import.
         pass
@@ -43,6 +48,8 @@ def register_dataset_and_processor() -> None:
     """Import the dataset/processor modules so their decorators run."""
     from .dataset.aero_realtime_codec import iterable as _iterable  # noqa: F401
     from .dataset.aero_realtime_codec import processor as _processor  # noqa: F401
+    from .dataset.aero_realtime_stream import iterable as _stream_iterable
+    from .dataset.aero_realtime_stream import processor as _stream_processor
 
     expected_ds = "aero_realtime_codec_iterable"
     expected_proc = "aero_realtime_codec"
@@ -50,6 +57,8 @@ def register_dataset_and_processor() -> None:
         DATASET_MAPPING[expected_ds] = _iterable.AeroRealtimeCodecIterableDataset
     if expected_proc not in DATAPROCESSOR_MAPPING:
         DATAPROCESSOR_MAPPING[expected_proc] = _processor.AeroRealtimeCodecDataProcessor
+    DATASET_MAPPING.setdefault("aero_realtime_stream_iterable", _stream_iterable.AeroRealtimeStreamIterableDataset)
+    DATAPROCESSOR_MAPPING.setdefault("aero_realtime_stream", _stream_processor.AeroRealtimeStreamDataProcessor)
 
 
 def register_parallel() -> None:
@@ -61,6 +70,7 @@ def register_parallel() -> None:
         )
 
         MODEL_TO_PARALLEL_METHOD.setdefault("aero_realtime_codec", apply_aero_realtime_parallelize_fn)
+        MODEL_TO_PARALLEL_METHOD.setdefault("aero_realtime_stream", apply_aero_realtime_parallelize_fn)
     except Exception:
         pass
 
@@ -77,6 +87,7 @@ def register_merger() -> None:
 def register_patches() -> None:
     """Register codec Liger/RMPad bindings."""
     from .models.aero_realtime_codec import monkey_patch as _monkey_patch  # noqa: F401
+    from .models.aero_realtime_stream import monkey_patch as _stream_monkey_patch  # noqa: F401
 
 
 def register_all() -> None:

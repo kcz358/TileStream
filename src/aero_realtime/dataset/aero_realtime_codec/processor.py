@@ -56,6 +56,7 @@ class AeroRealtimeCodecDataProcessor(AeroRealtimeDataProcessor):
         frame_gop_ids: Sequence[int],
         audio_waveform,
         audio_sampling_rate: int,
+        text_hz=None,
     ) -> Dict[str, Any]:
         """Build one processed sample from prepared sparse inputs.
 
@@ -130,7 +131,7 @@ class AeroRealtimeCodecDataProcessor(AeroRealtimeDataProcessor):
         tail_slots = sum(
             len(self.processor.tokenizer.encode(answer, add_special_tokens=False))
             for _, answer in qa_pairs
-        )
+        ) if not getattr(self, "fixed_rate_text", False) else 0
         if tail_slots:
             chunk_mel = int(self.processor.audio_length_per_tok)
             chunk_enc = chunk_mel // 2
@@ -144,7 +145,7 @@ class AeroRealtimeCodecDataProcessor(AeroRealtimeDataProcessor):
         if self.rt_pad_label_mask_ratio > 0.0:
             labels = built["labels"]
             rt_pad_mask = labels == self.rt_pad_id
-            if rt_pad_mask.any():
+            if rt_pad_mask.any() and not getattr(self, "fixed_rate_text", False):
                 drop = torch.rand_like(labels, dtype=torch.float) < self.rt_pad_label_mask_ratio
                 built["labels"] = labels.masked_fill(rt_pad_mask & drop, -100)
 

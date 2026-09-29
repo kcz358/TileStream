@@ -137,6 +137,7 @@ class AeroRealtimeCodecIterableDataset(AeroRealtimeIterableDataset):
                     frame_gop_ids=shard[f"{p}.frame_gop_ids"].tolist(),
                     audio_waveform=waveform,
                     audio_sampling_rate=int(row.get("audio_sampling_rate") or 16000),
+                    text_hz=row.get("text_hz"),
                 )
             self.cur_idx += 1
             if packer is None:
@@ -173,7 +174,10 @@ class AeroRealtimeCodecIterableDataset(AeroRealtimeIterableDataset):
             or 0.0
         )
         codec = _codec_args(self.codec_config, duration)
-        result = run_preinfer_memory(video_path, **codec)
+        try:
+            result = run_preinfer_memory(video_path, **codec)
+        except RuntimeError:
+            result = run_preinfer_memory(video_path, **{**codec, "disable_target_only": True})
 
         hb, wb = (int(x) for x in result.summary["hb_wb"])
         fps = float(result.summary.get("fps") or 0.0)
@@ -218,6 +222,7 @@ class AeroRealtimeCodecIterableDataset(AeroRealtimeIterableDataset):
             frame_gop_ids=sparse.frame_gop_ids,
             audio_waveform=waveform,
             audio_sampling_rate=sampling_rate,
+            text_hz=row.get("text_hz"),
         )
 
     @staticmethod
