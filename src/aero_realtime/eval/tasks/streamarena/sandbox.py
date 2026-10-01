@@ -386,7 +386,7 @@ class StreamArenaTask(SandboxTask):
                 split=split,
             )
 
-    async def create_sandbox(self, spec: SandboxSpec) -> Sandbox:
+    def create_sandbox(self, spec: SandboxSpec) -> Sandbox:
         model = self._sandbox_config.get("model")
         if not model:
             raise ValueError("StreamArenaTask requires sandbox.model")
@@ -510,11 +510,11 @@ class StreamArenaSandbox(BaseSandbox):
         self._pending_time = 0.0
         self._pro_msgs: list[dict[str, Any]] = []
 
-    async def _prepare(self) -> None:
+    def _prepare(self) -> None:
         dataset = self._task.dataset[self.spec.split]
         self._group = self._task._group_for_doc(self.spec.doc_id)
         self._ordinary_group = self._group
-        self._video_path = await asyncio.to_thread(self._task.media.video_path, str(dataset[self._group[0]]["video_id"]))
+        self._video_path = self._task.media.video_path(str(dataset[self._group[0]]["video_id"]))
         if self.kind == "proactive":
             self._pro_begin()
 
@@ -537,21 +537,21 @@ class StreamArenaSandbox(BaseSandbox):
             metadata={"kind": self.kind, "qtype": self._task.qtype, "streaming_decision": True},
         )
 
-    async def _clip(self, start: float, end: float) -> dict[str, Any]:
+    def _clip(self, start: float, end: float) -> dict[str, Any]:
         begin = int(start)
         stop = max(begin + 1, int(end))
         return {"url": self._video_path, "video_start": begin, "video_end": stop}
 
-    async def _next_request(self) -> ModelRequest | None:
+    def _next_request(self) -> ModelRequest | None:
         if self.kind == "proactive":
-            return await self._pro_request()
-        return await self._ordinary_request()
+            return self._pro_request()
+        return self._ordinary_request()
 
-    async def _ordinary_request(self) -> ModelRequest | None:
+    def _ordinary_request(self) -> ModelRequest | None:
         if self._turn_index >= len(self._ordinary_group):
             return None
         if not self._base_messages:
-            self._base_messages = await self._build_ordinary_messages(self._turn_index)
+            self._base_messages = self._build_ordinary_messages(self._turn_index)
         messages = list(self._base_messages) + list(self._tool_exchange)
         max_rounds = int(self._task._option("max_tool_rounds", 3))
         # ``_tool_round`` counts responses already received this turn, so the
@@ -569,7 +569,7 @@ class StreamArenaSandbox(BaseSandbox):
             metadata={"kind": self.kind, "qtype": self._task.qtype, "turn": self._turn_index},
         )
 
-    async def _build_ordinary_messages(self, turn_index: int) -> list[dict[str, Any]]:
+    def _build_ordinary_messages(self, turn_index: int) -> list[dict[str, Any]]:
         docs = [self._doc(doc_id) for doc_id in self._ordinary_group]
         asks = [parse_time_to_seconds(doc["ask_sec"]) or 0.0 for doc in docs]
         messages: list[dict[str, Any]] = [{"role": "system", "content": SYSTEM_PROMPT}]
@@ -578,7 +578,7 @@ class StreamArenaSandbox(BaseSandbox):
         for j in range(turn_index + 1):
             start = 0.0 if j == 0 else asks[j - 1]
             end = asks[j]
-            clip = await self._clip(start, end)
+            clip = self._clip(start, end)
             is_current = j == turn_index
             text = self._turn_text(docs[j], start, end, j, turn_index + 1, is_current)
             messages.extend(ConfigurableMessagesTask._build_user_turn([clip], text))
@@ -633,7 +633,7 @@ class StreamArenaSandbox(BaseSandbox):
         if self._pro_index < len(self._group):
             self._pro_begin()
 
-    async def _pro_request(self) -> ModelRequest | None:
+    def _pro_request(self) -> ModelRequest | None:
         interval = float(self._task._option("proactive_interval", 1.0))
         warmup = float(self._task._option("proactive_warmup", 2.0))
         doc = self._doc(self._group[self._pro_index])
@@ -645,11 +645,11 @@ class StreamArenaSandbox(BaseSandbox):
             self._current_time += interval
             start, end = self._current_time - interval, self._current_time
         self._pending_time = end
-        clip = await self._clip(start, end)
+        clip = self._clip(start, end)
         prompt = PROACTIVE_TEMPLATE.format(question=doc.get("question", ""))
         return self._request([clip], prompt, suffix=f"pro{self._pro_index}:{int(end)}")
 
-    async def _apply_response(self, response: ModelResponse) -> None:
+    def _apply_response(self, response: ModelResponse) -> None:
         if response.error is not None:
             self._state = SandboxState.FAILED
             return
@@ -657,9 +657,9 @@ class StreamArenaSandbox(BaseSandbox):
         if self.kind == "proactive":
             self._apply_proactive(text)
         else:
-            await self._apply_ordinary(text)
+            self._apply_ordinary(text)
 
-    async def _apply_ordinary(self, text: str) -> None:
+    def _apply_ordinary(self, text: str) -> None:
         parsed = _parse_protocol(text)
         max_rounds = int(self._task._option("max_tool_rounds", 3))
         if parsed["tool_calls"] and self._tool_round + 1 < max_rounds:
@@ -732,8 +732,8 @@ class StreamArenaSessionSandbox(StreamArenaSandbox):
         self._pending_qid = 0
         self._pending_time = 0.0
 
-    async def _prepare(self) -> None:
-        await super()._prepare()
+    def _prepare(self) -> None:
+        super()._prepare()
         self._ordinary_group = [
             doc_id for doc_id in self._group
             if _normalize_qtype(self._doc(doc_id).get("qtype")) != "Pro"
@@ -775,10 +775,10 @@ class StreamArenaSessionSandbox(StreamArenaSandbox):
             candidates.append((watch["next_poll"], "poll", qid))
         return min(candidates, default=None)
 
-    async def _next_request(self) -> ModelRequest | None:
+    def _next_request(self) -> ModelRequest | None:
         if self._base_messages:
             self._pending_kind = "ordinary"
-            return await self._ordinary_request()
+            return self._ordinary_request()
         while (event := self._next_event()) is not None:
             event_time, kind, value = event
             if kind == "ask":
@@ -788,7 +788,7 @@ class StreamArenaSessionSandbox(StreamArenaSandbox):
                     self._arm_watch(value, event_time)
                     continue
                 self._pending_kind = "ordinary"
-                return await self._ordinary_request()
+                return self._ordinary_request()
             watch = self._active_watches[value]
             if event_time > watch["deadline"]:
                 self._finish_watch(value)
@@ -801,7 +801,7 @@ class StreamArenaSessionSandbox(StreamArenaSandbox):
             self._pending_kind = "proactive"
             self._pending_qid = value
             self._pending_time = event_time
-            clip = await self._clip(start, event_time)
+            clip = self._clip(start, event_time)
             prompt = PROACTIVE_TEMPLATE.format(question=doc.get("question", ""))
             history = sorted(
                 (turn for turn in self._turns if turn.get("model_answer") and (
@@ -826,8 +826,8 @@ class StreamArenaSessionSandbox(StreamArenaSandbox):
                 return str(doc.get("question", ""))
         return ""
 
-    async def _build_ordinary_messages(self, turn_index: int) -> list[dict[str, Any]]:
-        messages = await super()._build_ordinary_messages(turn_index)
+    def _build_ordinary_messages(self, turn_index: int) -> list[dict[str, Any]]:
+        messages = super()._build_ordinary_messages(turn_index)
         current_doc = self._doc(self._ordinary_group[turn_index])
         current_time = parse_time_to_seconds(current_doc["ask_sec"]) or 0.0
         context: list[str] = []
@@ -851,12 +851,12 @@ class StreamArenaSessionSandbox(StreamArenaSandbox):
             messages.insert(-1, {"role": "user", "content": "\n".join(context)})
         return messages
 
-    async def _apply_response(self, response: ModelResponse) -> None:
+    def _apply_response(self, response: ModelResponse) -> None:
         if response.error is not None:
             self._state = SandboxState.FAILED
             return
         if self._pending_kind == "ordinary":
-            await self._apply_ordinary(response.output or "")
+            self._apply_ordinary(response.output or "")
             if not self._base_messages:
                 turn = self._turns[-1]
                 doc = self._doc(self._ordinary_group[self._turn_index - 1])
@@ -916,7 +916,7 @@ class StreamArenaResultProcessor(ResultProcessor):
             generation={"temperature": 0, "max_tokens": 8},
             capability="chat",
         )
-        response = await self.judge_client.execute(request)
+        response = self.judge_client.execute(request)
         if response.error is not None or response.output is None:
             record["judge_score"] = 0.0
             record["judge_error"] = response.error

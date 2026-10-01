@@ -1,5 +1,5 @@
-"""OVO-Bench task sandbox."""
+"""OVO-Bench task for the Aero stream runtime."""
 
-from aero_realtime.eval.tasks.ovobench.sandbox import OVOBenchSandbox, OVOBenchTask
+from aero_realtime.eval.tasks.ovobench.sandbox import OVOBenchTask
 
-__all__ = ["OVOBenchSandbox", "OVOBenchTask"]
+__all__ = ["OVOBenchTask"]

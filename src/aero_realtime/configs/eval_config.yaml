@@ -1,16 +1,9 @@
 defaults:
-  - backend: openai_compatible
+  - backend: aero_stream_vllm
   - task: ovobench
   - _self_
 
 eval_config:
-  runtime:
-    prepare_workers: 4
-    max_prepared_sandboxes: 16
-    max_ready_requests: 16
-    max_in_flight_requests: 16
-    fail_fast: false
-
   output:
     dir: results/eval
     log_samples: true

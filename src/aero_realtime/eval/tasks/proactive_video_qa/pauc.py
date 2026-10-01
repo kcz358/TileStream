@@ -18,7 +18,7 @@ Preserved exactly:
   and the abrupt-step ``area_under_line_ratio`` polyline.
 
 The released code runs the judge through paid OpenAI Batch requests. Here the
-judge runs through a separate OpenAI-compatible backend client, but the work
+judge runs through a separate backend client, but the work
 items, score parsing, cleanup, and PAUC math are unchanged.
 """
 

@@ -16,17 +16,8 @@ generation_kwargs: {}
 # in process_sandbox_result: samples that miss the released timing window (or
 # have a missing reference / empty proactive answer) carry judge_score 0 and
 # never reach the judge. Accepted samples are judged here with the released
-# prompts using a separate OpenAI-compatible judge model; add a `backend` block
-# to enable it. Without one, accepted samples keep judge_score null and are
-# excluded from the aggregate.
+# prompts using a separate judge backend. Without one, accepted samples keep
+# judge_score null and are excluded from the aggregate.
 result_processor:
   factory: aero_realtime.eval.tasks.streamarena.sandbox.StreamArenaResultProcessor
-  # backend:
-  #   type: openai_compatible
-  #   model_args: {model: judge-model}
-  #   replicas:
-  #     - replica_id: judge-0
-  #       base_url: http://127.0.0.1:8000/v1
-  #       api_key: null
-  #       max_concurrency: 8
   args: {}

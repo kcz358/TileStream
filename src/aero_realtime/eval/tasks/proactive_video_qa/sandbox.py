@@ -191,7 +191,7 @@ class ProactiveVideoQATask(SandboxTask):
         value = self._sandbox_config.get(key)
         return default if value is None else value
 
-    async def create_sandbox(self, spec: SandboxSpec) -> Sandbox:
+    def create_sandbox(self, spec: SandboxSpec) -> Sandbox:
         model = self._sandbox_config.get("model")
         if not model:
             raise ValueError("ProactiveVideoQATask requires sandbox.model")
@@ -235,18 +235,14 @@ class ProactiveVideoQASandbox(BaseSandbox):
         self._emitted: list[dict[str, Any]] = []
         self._previous_answer = ""
 
-    async def _prepare(self) -> None:
+    def _prepare(self) -> None:
         dataset = self._task.dataset[self.spec.split]
         self._doc = dataset[self.spec.doc_id]
         domain = self._task.domain
-        self._video_path = await asyncio.to_thread(
-            self._task.media.video_path, domain, str(self._doc["video"])
-        )
+        self._video_path = self._task.media.video_path(domain, str(self._doc["video"]))
         video_length = self._doc.get("duration")
         if video_length is None:
-            video_length = await asyncio.to_thread(
-                self._task.media.video_length_seconds, self._video_path
-            )
+            video_length = self._task.media.video_length_seconds(self._video_path)
         video_length = float(video_length)
         chunk_sec = int(self._task._option("video_chunk_sec", 2))
         last_reply_end_time = float(self._doc["answer"][-1]["reply_timespan"][1])
@@ -288,7 +284,7 @@ class ProactiveVideoQASandbox(BaseSandbox):
             user_input += f"\nPrevious Answer:\n{self._previous_answer}"
         return system, user_input
 
-    async def _next_request(self) -> ModelRequest | None:
+    def _next_request(self) -> ModelRequest | None:
         if self._chunk_index >= len(self._chunks):
             return None
         start_sec, end_sec = self._chunks[self._chunk_index]
@@ -312,7 +308,7 @@ class ProactiveVideoQASandbox(BaseSandbox):
             },
         )
 
-    async def _apply_response(self, response: ModelResponse) -> None:
+    def _apply_response(self, response: ModelResponse) -> None:
         if response.error is not None:
             self._state = SandboxState.FAILED
             return
@@ -410,7 +406,7 @@ class ProactiveVideoQAResultProcessor(ResultProcessor):
             capability="chat",
             metadata={"question_id": question_id},
         )
-        response = await self.judge_client.execute(request)
+        response = self.judge_client.execute(request)
         if response.error is not None or response.output is None:
             return None
         return str(response.output)

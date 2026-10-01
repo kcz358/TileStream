@@ -26,10 +26,14 @@ Evaluation follows LMMs-Eval conventions and stays under one directory:
 
 ```text
 src/aero_realtime/eval/
-├── api/          # request, response, sandbox, task, and backend contracts
-├── backends/     # OpenAI-compatible and AeroVLLM model implementations
-├── clients/      # replica routing and backend communication
-├── runtime/      # scheduling, result processing, aggregation, and output
+├── __main__.py   # Hydra entry: init dist -> tasks -> results
+├── config.py     # resolved config + credential redaction
+├── dist.py       # dist info, device binding, barrier
+├── runtime.py    # evaluate -> process -> aggregate -> persist
+├── task.py       # Task base (LMMs-Eval ConfigurableTask subclass)
+├── models/
+│   ├── aero_stream_vllm.py   # offline stream inference over one vLLM LLM
+│   └── codec_utils.py        # codec video/audio preprocessing
 └── tasks/
     └── <benchmark>/
         ├── __init__.py
@@ -38,7 +42,7 @@ src/aero_realtime/eval/
 ```
 
 Hydra run configuration lives under `src/aero_realtime/configs/`. Benchmark
-task YAML remains beside its sandbox under `eval/tasks/<benchmark>/`.
+task YAML remains beside its task module under `eval/tasks/<benchmark>/`.
 
 ## Design
 
@@ -51,29 +55,25 @@ Evaluation reuses LMMs-Eval for task discovery, configurable tasks, Hugging
 Face dataset loading, prompts, media/cache behavior, `process_results`, metrics,
 aggregation, and submission formatting.
 
-The evaluation interaction model is task-as-sandbox:
+The evaluation interaction model is a stream runner:
 
 ```text
-task -> sandbox -> request -> model client -> backend -> response
-                ^                                      |
-                `--------------- repeat ---------------'
+entry -> init dist group -> task.evaluate -> process -> aggregate
 ```
 
-Each sandbox owns one benchmark interaction unit: task-specific preparation,
-metadata, media visibility, conversation state, request generation, response
-application, and stopping behavior. The runtime owns only prefetch,
-concurrency, dispatch, backpressure, and cleanup. One sandbox has at most one
-request in flight, while different sandboxes may prepare and execute in
-parallel.
+`Task` owns one benchmark's evaluate/process/aggregate logic. It reuses the
+LMMs-Eval `ConfigurableTask` for dataset loading, YAML configuration,
+`process_results`, and metric aggregation. `items()` yields work units, `build()`
+turns one unit into the `StreamSample`s the model runs, and `process()` maps the
+outputs back to metric records.
 
-After interaction, `process_sandbox_result` adapts raw sandbox output to the
-input expected by the original LMMs-Eval `process_results` and aggregation
-functions. An asynchronous judge, when required, runs afterward through a
-separate backend and never from inside the sandbox.
-
-Inference uses vLLM. `AeroVLLMBackend` runs Aero through vLLM, while
-`OpenAICompatibleBackend` communicates with a remote OpenAI-compatible vLLM
-server. Tasks and runtime code must not depend on concrete vLLM engine objects.
+Inference uses one in-process vLLM `LLM` per data-parallel rank
+(`AeroStreamModel`). It follows the Aero Realtime Stream offline layout: one
+window per second, `[video][audio x25][text][decision (+ content)]`, where the
+windows before a sample's first question are prefill-only and generation starts
+at the question second. A model owns its sampling parameters; tasks only
+describe media and a per-second text schedule. Tasks and runtime code must not
+depend on concrete vLLM engine objects beyond this model interface.
 
 ## Development Guidelines
 
@@ -107,21 +107,20 @@ LMMs-Eval, and the official benchmark implementation.
 
    Training continues to use LMMs-Engine Hydra configuration. Evaluation uses
    `python -m aero_realtime.eval` and the packaged Hydra `eval_config`.
-   Benchmark YAML defines dataset, prompt, sandbox semantics, generation
-   defaults, and metrics. Hydra config selects tasks, backends, replicas,
-   runtime concurrency, and output. Log the resolved runtime config with
-   credentials redacted.
+   Benchmark YAML defines dataset, prompt, media semantics, generation defaults,
+   and metrics. Hydra config selects tasks, model/engine settings, and output.
+   Log the resolved runtime config with credentials redacted.
 
 5. **Keep inference and task logic separate.**
 
-   Backends implement model execution; clients manage replicas and session
-   affinity; sandboxes manage benchmark interaction. Sampling options belong to
-   task/request generation settings. vLLM engine and server settings belong to
-   backend configuration.
+   `AeroStreamModel` implements model execution; `Task` implementations manage
+   benchmark interaction. Sampling options belong to the model; tasks only
+   describe media and a per-second text schedule. vLLM engine settings belong to
+   backend configuration (`eval_config.backend`), including the codec schedule.
 
 6. **Validate through existing environments and real interfaces.**
 
    Use `.venv-eval` for evaluation work. Prefer focused end-to-end coverage over
-   many low-value unit tests. A dummy OpenAI-compatible server validates control
-   flow only; do not claim AeroVLLM or model-quality validation unless that path
-   was actually executed.
+   many low-value unit tests. Validate model behavior against the reference
+   `stream_offline.py` in the vLLM checkout; do not claim model-quality
+   validation unless that path was actually executed.

@@ -249,7 +249,7 @@ class OmniMMITask(SandboxTask):
             return
         yield from super().sandbox_specs(rank=rank, world_size=world_size, limit=limit, offset=offset)
 
-    async def create_sandbox(self, spec: SandboxSpec) -> Sandbox:
+    def create_sandbox(self, spec: SandboxSpec) -> Sandbox:
         model = self._sandbox_config.get("model")
         if not model:
             raise ValueError("OmniMMITask requires sandbox.model")
@@ -352,20 +352,20 @@ class OmniMMISandbox(BaseSandbox):
         self._prefix_end = 0
         self._prefix_path: str | dict[str, Any] | None = None
 
-    async def _prepare(self) -> None:
+    def _prepare(self) -> None:
         self._doc = self._task.dataset[self.spec.split][self.spec.doc_id]
 
     def _generation(self) -> dict[str, Any]:
         return copy.deepcopy(self._task.config.generation_kwargs or {})
 
-    async def _source(self, filename: str) -> str:
-        return await asyncio.to_thread(self._task.media.source_path, self._task.media_dir, filename)
+    def _source(self, filename: str) -> str:
+        return self._task.media.source_path(self._task.media_dir, filename)
 
-    async def _clip(self, source: str, start: float, end: float) -> dict[str, Any]:
+    def _clip(self, source: str, start: float, end: float) -> dict[str, Any]:
         return {"url": source, "video_start": int(start), "video_end": max(int(start) + 1, int(end))}
 
-    async def _duration(self, source: str) -> float:
-        return await asyncio.to_thread(self._task.media.video_length_seconds, source)
+    def _duration(self, source: str) -> float:
+        return self._task.media.video_length_seconds(source)
 
     def _query_margin_sec(self) -> float:
         frame_fps = float(self._task._option("frame_fps", 1))
@@ -392,21 +392,21 @@ class OmniMMISandbox(BaseSandbox):
             metadata={"kind": self.kind},
         )
 
-    async def _next_request(self) -> ModelRequest | None:
+    def _next_request(self) -> ModelRequest | None:
         if self.kind in ("ap", "si"):
-            return await self._single_request()
+            return self._single_request()
         if self.kind in _MULTITURN_KINDS:
-            return await self._multiturn_request()
+            return self._multiturn_request()
         if self.kind == "pa":
-            return await self._proactive_alerting_request()
-        return await self._proactive_turntaking_request()
+            return self._proactive_alerting_request()
+        return self._proactive_turntaking_request()
 
-    async def _single_request(self) -> ModelRequest | None:
+    def _single_request(self) -> ModelRequest | None:
         if self._single_done:
             return None
-        source = await self._source(str(self._doc["video"]))
+        source = self._source(str(self._doc["video"]))
         if self.kind == "ap":
-            duration = await self._duration(source)
+            duration = self._duration(source)
             query_time = max(0.0, duration - self._query_margin_sec())
             question = str(self._doc["question"])
             vocab = self._doc.get("vocab") or []
@@ -417,10 +417,10 @@ class OmniMMISandbox(BaseSandbox):
         else:
             query_time = float(self._doc["timestamp"])
             text = str(self._doc["question"])
-        clip = await self._clip(source, 0, query_time)
+        clip = self._clip(source, 0, query_time)
         return self._request(clip, text, suffix="0")
 
-    async def _multiturn_request(self) -> ModelRequest | None:
+    def _multiturn_request(self) -> ModelRequest | None:
         qas = list(self._doc.get("qa") or [])
         if self._qa_index >= len(qas):
             return None
@@ -439,15 +439,15 @@ class OmniMMISandbox(BaseSandbox):
                 prior = self._preds[index] if index < len(self._preds) else ""
                 text += f"user\n{qas[index]['question']}\nassistant\n{prior}\n"
             text += f"user\n{qa['question']}\nassistant\n"
-        source = await self._source(_clip_name(self._doc["video"], end))
-        clip = await self._clip(source, 0, query_time)
+        source = self._source(_clip_name(self._doc["video"], end))
+        clip = self._clip(source, 0, query_time)
         return self._request(clip, text, suffix=f"qa{self._qa_index}")
 
-    async def _proactive_alerting_request(self) -> ModelRequest | None:
+    def _proactive_alerting_request(self) -> ModelRequest | None:
         if self._stream_source is None:
-            self._stream_source = await self._source(str(self._doc["video"]))
+            self._stream_source = self._source(str(self._doc["video"]))
         if not self._stream_started:
-            duration = await self._duration(self._stream_source)
+            duration = self._duration(self._stream_source)
             interval = float(self._task._option("proactive_interval", 1))
             self._stream_end = duration
             self._stream_time = min(interval, duration) if duration > 0 else 0.0
@@ -461,16 +461,16 @@ class OmniMMISandbox(BaseSandbox):
         text = PROACTIVE_ALERT_TEMPLATE.format(question=self._doc["question"])
         return self._request(self._prefix_path, text, suffix=f"pa{int(self._stream_time)}")
 
-    async def _proactive_turntaking_request(self) -> ModelRequest | None:
+    def _proactive_turntaking_request(self) -> ModelRequest | None:
         if self._single_done:
             return None
-        source = await self._source(str(self._doc["video"]))
-        duration = await self._duration(source)
+        source = self._source(str(self._doc["video"]))
+        duration = self._duration(source)
         query_time = max(0.0, duration - self._query_margin_sec())
-        clip = await self._clip(source, 0, query_time)
+        clip = self._clip(source, 0, query_time)
         return self._request(clip, self._conversation_query(), suffix="pt")
 
-    async def _apply_response(self, response: ModelResponse) -> None:
+    def _apply_response(self, response: ModelResponse) -> None:
         if response.error is not None:
             self._state = SandboxState.FAILED
             return
@@ -563,7 +563,7 @@ class OmniMMIResultProcessor(ResultProcessor):
             generation={"temperature": 0, "max_tokens": 64},
             capability="chat",
         )
-        response = await self.judge_client.execute(request)
+        response = self.judge_client.execute(request)
         if response.error is not None or response.output is None:
             record["judge_raw"] = ""
             record["judge_error"] = response.error
