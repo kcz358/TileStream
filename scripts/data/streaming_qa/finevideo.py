@@ -89,8 +89,8 @@ def load_video(root: Path, video_id: str) -> dict:
     events.sort(key=lambda event: (event["start"], event["end"]))
     for index, event in enumerate(events, 1):
         event["id"] = f"a{index:03d}"
-    if len(events) < 5:
-        raise ValueError(f"too few timed activities for {video_id}")
+    if not events:
+        raise ValueError(f"no timed activities for {video_id}")
     return {
         "video_id": video_id,
         "video_path": str(video_path),
@@ -349,7 +349,6 @@ def check_run_config(args: argparse.Namespace) -> None:
     config = {
         "data_root": str(args.data_root.resolve()),
         "model": args.model,
-        "base_url": args.base_url,
         "seed": args.seed,
         "template_sha256": hashlib.sha256(args.template_bank.read_bytes()).hexdigest(),
     }

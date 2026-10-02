@@ -83,9 +83,8 @@ class Task(ConfigurableTask):
 
         results: list[UnitResults] = []
         size = max(1, batch_size or len(unit_ids) or 1)
-        batches = range(0, len(unit_ids), size)
-        total_batches = len(range(0, len(unit_ids), size))
-        for start in progress(batches, total=total_batches, desc=f"{self.config.task} build"):
+        bar = progress(total=len(unit_ids), desc=str(self.config.task))
+        for start in range(0, len(unit_ids), size):
             chunk = unit_ids[start : start + size]
             samples: list[StreamSample] = []
             spans: list[tuple[int, int, int]] = []
@@ -97,6 +96,8 @@ class Task(ConfigurableTask):
             results.extend(
                 (unit_id, outputs[begin:end]) for unit_id, begin, end in spans
             )
+            bar.update(len(chunk))
+        bar.close()
         return results
 
     def aggregations(self) -> dict[str, Any]:
