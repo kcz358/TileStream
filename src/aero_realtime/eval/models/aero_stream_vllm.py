@@ -1,17 +1,18 @@
 # coding=utf-8
-"""Aero Realtime Stream offline batched inference for evaluation.
+"""Aero Realtime Stream resumable inference for evaluation.
 
 One window equals one second. The causal token layout matches training and the
-``stream_offline.py`` reference under
+``stream_streaming.py`` reference under
 ``vllm/examples/generate/multimodal/aero_realtime``::
 
     [video blocks][audio x25][text][decision (+ content)]
 
 The first ``start_second`` windows are prefill only and forced to ``rt_pad``.
-From ``start_second`` on, every active sample is advanced one window at a time,
-and all samples are batched into a single ``LLM.generate`` call per second.
-Decision (one token) and body (rate tokens) are separate generate calls with
-their own sampling parameters.
+From ``start_second`` on, each sample is driven as one resumable
+``AsyncLLM.generate`` request: every window appends only its new audio, video,
+and text, and the engine reuses the request's KV cache. Samples run concurrently
+and are continuous-batched by the engine. Decision (one token) and body (rate
+tokens) are separate streaming chunks with their own sampling parameters.
 
 The model owns sampling parameters; tasks only describe media and the per-second
 text schedule through :class:`StreamSample`.
@@ -19,6 +20,7 @@ text schedule through :class:`StreamSample`.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
@@ -37,8 +39,12 @@ TextHook: Callable[[int, "dict[int, str]"], str]
 DoneHook: Callable[[int, "dict[int, str]"], bool]
 
 
-def progress(iterable, *, total: int | None = None, desc: str = ""):
-    """Wrap ``iterable`` in a tqdm bar prefixed with the data-parallel rank."""
+def progress(iterable=None, *, total: int | None = None, desc: str = ""):
+    """Wrap ``iterable`` in a tqdm bar prefixed with the data-parallel rank.
+
+    When ``iterable`` is ``None`` a manual bar is returned; callers advance it
+    with ``update`` and ``close`` it themselves.
+    """
     import os
 
     from tqdm import tqdm
@@ -127,31 +133,19 @@ def _batch_video(items: list[dict]) -> dict[str, object]:
 class _RunState:
     sample: StreamSample
     frame_cursor: int = 0
-    history_ids: list[int] = field(default_factory=list)
-    audio_items: list[np.ndarray] = field(default_factory=list)
-    video_items: list[dict] = field(default_factory=list)
+    carry: list[int] = field(default_factory=list)
     texts: dict[int, str] = field(default_factory=dict)
     tokens: dict[int, list[int]] = field(default_factory=dict)
-    active: bool = True
 
-    def mm_data(self) -> dict[str, object]:
-        data: dict[str, object] = {"audio": list(self.audio_items)}
-        if self.video_items:
-            data["video"] = _batch_video(self.video_items)
-        return data
-
-    def advance_window(self, second: int, tokenizer, config):
+    def take_window_media(self, second: int, config) -> tuple[dict | None, int]:
+        codec = self.sample.codec
         first = self.frame_cursor
         while (
-            self.frame_cursor < len(self.sample.codec.frame_pts)
-            and self.sample.codec.frame_pts[self.frame_cursor] < second + 1
+            self.frame_cursor < len(codec.frame_pts)
+            and codec.frame_pts[self.frame_cursor] < second + 1
         ):
             self.frame_cursor += 1
-        video = (
-            self.sample.codec.items(first, self.frame_cursor)
-            if self.frame_cursor > first
-            else None
-        )
+        video = codec.items(first, self.frame_cursor) if self.frame_cursor > first else None
         blocks = (
             int(video["video_num_patches"].sum()) // config.codec_block_size**2
             if video is not None
@@ -159,20 +153,18 @@ class _RunState:
         )
         if not blocks:
             video = None
+        return video, blocks
+
+    def audio_segment(self, second: int) -> np.ndarray:
         start = second * SAMPLE_RATE
         segment = self.sample.audio[start : start + SAMPLE_RATE]
         if len(segment) < SAMPLE_RATE:
             segment = np.pad(segment, (0, SAMPLE_RATE - len(segment)))
-        text = self.sample.text_at(second, dict(self.texts))
-        window_ids = _window_prompt(tokenizer, blocks, True, text)
-        self.audio_items.append(segment)
-        if video is not None:
-            self.video_items.append(video)
-        return window_ids, blocks
+        return segment
 
 
 class AeroStreamModel:
-    """Offline grouped Aero Realtime Stream inference over one vLLM ``LLM``."""
+    """Resumable Aero Realtime Stream inference over one vLLM ``AsyncLLM``."""
 
     def __init__(
         self,
@@ -210,7 +202,8 @@ class AeroStreamModel:
             "top_p": top_p,
         }
         self.codec_config = dict(codec or {})
-        self._llm = None
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._engine = None
         self._tokenizer = None
         self._hf_config = None
         self._rates: dict[int, int] = {}
@@ -223,12 +216,19 @@ class AeroStreamModel:
     def max_num_seqs(self) -> int | None:
         return self._config["max_num_seqs"]
 
-    def _ensure_engine(self):
-        if self._llm is not None:
+    def _ensure_engine(self, concurrency: int) -> None:
+        """Create the engine once on a persistent loop so KV state survives calls."""
+        if self._engine is not None:
             return
+        if self._loop is None:
+            self._loop = asyncio.new_event_loop()
+        self._loop.run_until_complete(self._create_engine(concurrency))
+
+    async def _create_engine(self, concurrency: int) -> None:
         from functools import partial
 
-        from vllm import LLM
+        from vllm.engine.arg_utils import AsyncEngineArgs
+        from vllm.v1.engine.async_llm import AsyncLLM
 
         config = self._config
         limit = config["limit_mm_per_prompt"]
@@ -236,7 +236,7 @@ class AeroStreamModel:
             "model": config["model"],
             "enforce_eager": config["enforce_eager"],
             "max_model_len": config["max_model_len"],
-            "max_num_seqs": config["max_num_seqs"] or 1,
+            "max_num_seqs": config["max_num_seqs"] or max(1, concurrency),
             "gpu_memory_utilization": config["gpu_memory_utilization"],
             "tensor_parallel_size": config["tensor_parallel_size"],
             "limit_mm_per_prompt": {"video": limit, "audio": limit},
@@ -250,9 +250,9 @@ class AeroStreamModel:
         if config["max_num_batched_tokens"] is not None:
             kwargs["max_num_batched_tokens"] = config["max_num_batched_tokens"]
         kwargs.update(config["engine_kwargs"])
-        self._llm = LLM(**kwargs)
-        self._tokenizer = self._llm.get_tokenizer()
-        self._hf_config = self._llm.model_config.hf_config
+        self._engine = AsyncLLM.from_engine_args(AsyncEngineArgs(**kwargs))
+        self._tokenizer = self._engine.tokenizer
+        self._hf_config = self._engine.model_config.hf_config
         self._rates = {
             self._hf_config.rt_13hz_token_index: 13,
             self._hf_config.rt_25hz_token_index: 25,
@@ -266,113 +266,174 @@ class AeroStreamModel:
     def load_audio(self, video_path: str) -> np.ndarray:
         return load_video_audio(video_path)
 
-    def generate(self, samples: list[StreamSample]) -> list[StreamSampleOutput]:
-        if not samples:
-            return []
-        from vllm import SamplingParams
+    async def _stream_inputs(self, state, index, decision_params, body_params, feedback):
+        """Yield one resumable input chunk per decision / body step.
+
+        Prefill windows (``second < start_second``) are folded into the first
+        generated chunk, matching the ``stream_streaming.py`` reference. After the
+        request's last sampled token is re-sent each step because the scheduler has
+        not yet computed its KV; ``carry`` bridges that across windows.
+        """
+        from vllm.engine.protocol import StreamingInput
         from vllm.inputs import TokensPrompt
 
-        self._ensure_engine()
-        assert self._llm is not None and self._tokenizer is not None
-        tokenizer, hf_config = self._tokenizer, self._hf_config
-        states = [_RunState(sample) for sample in samples]
-        max_windows = max(state.sample.total_windows for state in states)
+        tokenizer = self._tokenizer
+        config = self._hf_config
+        sample = state.sample
+
+        prefill_ids: list[int] = []
+        prefill_audio: list[np.ndarray] = []
+        prefill_video: list[dict] = []
+        for second in range(min(sample.start_second, sample.total_windows)):
+            video, blocks = state.take_window_media(second, config)
+            text = sample.text_at(second, dict(state.texts))
+            prefill_ids.extend(_window_prompt(tokenizer, blocks, True, text))
+            prefill_ids.append(config.rt_pad_token_index)
+            prefill_audio.append(state.audio_segment(second))
+            if video is not None:
+                prefill_video.append(video)
+
+        for second in range(sample.start_second, sample.total_windows):
+            video, blocks = state.take_window_media(second, config)
+            segment = state.audio_segment(second)
+            text = sample.text_at(second, dict(state.texts))
+            window_ids = _window_prompt(tokenizer, blocks, True, text)
+
+            if second == sample.start_second and prefill_ids:
+                video_items = prefill_video + ([video] if video is not None else [])
+                mm_data: dict[str, object] = {"audio": prefill_audio + [segment]}
+                if video_items:
+                    mm_data["video"] = _batch_video(video_items)
+                prompt_id_list = prefill_ids + state.carry + window_ids
+                prefill_ids, prefill_audio, prefill_video = [], [], []
+            else:
+                mm_data = {"audio": [segment]}
+                if video is not None:
+                    mm_data["video"] = _batch_video([video])
+                prompt_id_list = state.carry + window_ids
+            state.carry = []
+
+            yield StreamingInput(
+                prompt=TokensPrompt(
+                    prompt_token_ids=prompt_id_list,
+                    multi_modal_data=mm_data,
+                ),
+                sampling_params=decision_params,
+            )
+            decision = await feedback.get()
+            if len(decision) != 1:
+                raise RuntimeError(f"Expected one decision token, got {decision}")
+
+            window_tokens = decision.copy()
+            rate = self._rates.get(decision[0])
+            if rate is not None:
+                body: list[int] = []
+                previous = decision
+                for _ in range(rate):
+                    yield StreamingInput(
+                        prompt=TokensPrompt(prompt_token_ids=previous),
+                        sampling_params=body_params,
+                    )
+                    generated = await feedback.get()
+                    if len(generated) != 1:
+                        raise RuntimeError(f"Expected one body token, got {generated}")
+                    if generated[0] == tokenizer.eos_token_id:
+                        break
+                    body.extend(generated)
+                    previous = generated
+                window_tokens += body
+                window_tokens += [config.rt_fill_token_index] * (rate - len(body))
+                window_tokens.append(tokenizer.eos_token_id)
+                if len(body) == rate:
+                    state.carry = body[-1:] + [tokenizer.eos_token_id]
+                else:
+                    state.carry = window_tokens[-(rate - len(body) + 1) :]
+            else:
+                state.carry = decision
+
+            state.tokens[second] = window_tokens
+            state.texts[second] = _format_window(tokenizer, window_tokens, config)
+            if sample.done_at is not None and sample.done_at(second, dict(state.texts)):
+                return
+
+    async def _drive(self, state, index, decision_params, body_params, bar):
+        import uuid
+
+        feedback: asyncio.Queue[list[int]] = asyncio.Queue()
+        generated: list[int] = []
+        async for output in self._engine.generate(
+            self._stream_inputs(state, index, decision_params, body_params, feedback),
+            decision_params,
+            f"aero-stream-{index}-{uuid.uuid4()}",
+        ):
+            if not output.outputs:
+                continue
+            completion = output.outputs[0]
+            generated.extend(completion.token_ids)
+            if completion.finish_reason is not None:
+                feedback.put_nowait(generated)
+                generated = []
+        if bar is not None:
+            bar.update(1)
+
+    async def _generate(self, states: list[_RunState]) -> None:
+        from vllm.sampling_params import RequestOutputKind, SamplingParams
 
         decision_params = SamplingParams(
             max_tokens=1,
             allowed_token_ids=[
-                hf_config.rt_pad_token_index,
-                hf_config.rt_13hz_token_index,
-                hf_config.rt_25hz_token_index,
+                self._hf_config.rt_pad_token_index,
+                self._hf_config.rt_13hz_token_index,
+                self._hf_config.rt_25hz_token_index,
             ],
+            output_kind=RequestOutputKind.DELTA,
+            skip_clone=True,
             **self._sampling,
         )
-
-        for state in progress(states, total=len(states), desc="prefill"):
-            prefill_seconds = min(state.sample.start_second, state.sample.total_windows)
-            for second in range(prefill_seconds):
-                window_ids, _ = state.advance_window(second, tokenizer, hf_config)
-                state.history_ids.extend(window_ids)
-                state.history_ids.append(hf_config.rt_pad_token_index)
-
-        loop_start = min(s.sample.start_second for s in states)
-        for second in progress(range(loop_start, max_windows), total=max_windows - loop_start, desc="stream"):
-            active = [
-                state
-                for state in states
-                if state.active and state.sample.start_second <= second < state.sample.total_windows
-            ]
-            if not active:
-                continue
-
-            windows = []
-            decision_prompts = []
-            for state in active:
-                window_ids, blocks = state.advance_window(second, tokenizer, hf_config)
-                base = list(state.history_ids)
-                windows.append({"state": state, "base": base, "ids": window_ids, "blocks": blocks})
-                decision_prompts.append(
-                    TokensPrompt(
-                        prompt_token_ids=base + window_ids,
-                        multi_modal_data=state.mm_data(),
-                    )
-                )
-
-            decisions = self._llm.generate(decision_prompts, decision_params, use_tqdm=False)
-            body_prompts = []
-            body_params = []
-            body_jobs = []
-            for window, output in zip(windows, decisions):
-                decision = list(output.outputs[0].token_ids)
-                if len(decision) != 1:
-                    raise RuntimeError(f"Expected one decision token, got {decision}")
-                rate = self._rates.get(decision[0])
-                window["decision"] = decision
-                window["rate"] = rate
-                if rate is None:
-                    continue
-                body_prompts.append(
-                    TokensPrompt(
-                        prompt_token_ids=window["base"] + window["ids"] + decision,
-                        multi_modal_data=window["state"].mm_data(),
-                    )
-                )
-                body_params.append(SamplingParams(max_tokens=rate, **self._sampling))
-                body_jobs.append(window)
-
-            bodies = (
-                self._llm.generate(body_prompts, body_params, use_tqdm=False)
-                if body_prompts
-                else []
+        body_params = SamplingParams(
+            max_tokens=1,
+            output_kind=RequestOutputKind.DELTA,
+            skip_clone=True,
+            **self._sampling,
+        )
+        bar = progress(total=len(states), desc="stream")
+        await asyncio.gather(
+            *(
+                self._drive(state, index, decision_params, body_params, bar)
+                for index, state in enumerate(states)
             )
-            for window, output in zip(body_jobs, bodies):
-                rate = window["rate"]
-                body = list(output.outputs[0].token_ids)
-                if tokenizer.eos_token_id in body:
-                    body = body[: body.index(tokenizer.eos_token_id)]
-                window["body"] = body[:rate]
+        )
+        bar.close()
 
-            for window in windows:
-                state = window["state"]
-                decision = window["decision"]
-                rate = window["rate"]
-                if rate is None:
-                    window_tokens = decision
-                else:
-                    body = window.get("body", [])
-                    window_tokens = (
-                        decision
-                        + body
-                        + [hf_config.rt_fill_token_index] * (rate - len(body))
-                        + [tokenizer.eos_token_id]
-                    )
-                state.history_ids = window["base"] + window["ids"] + window_tokens
-                state.tokens[second] = window_tokens
-                state.texts[second] = _format_window(tokenizer, window_tokens, hf_config)
-                if state.sample.done_at is not None and state.sample.done_at(second, dict(state.texts)):
-                    state.active = False
-
+    def generate(self, samples: list[StreamSample]) -> list[StreamSampleOutput]:
+        if not samples:
+            return []
+        states = [_RunState(sample) for sample in samples]
+        self._ensure_engine(len(states))
+        assert self._loop is not None and self._engine is not None
+        self._loop.run_until_complete(self._generate(states))
         return [
-            StreamSampleOutput(texts=state.texts, tokens=state.tokens, payload=state.sample.payload)
+            StreamSampleOutput(
+                texts=state.texts,
+                tokens=state.tokens,
+                payload=state.sample.payload,
+            )
             for state in states
         ]
+
+    def close(self) -> None:
+        """Shut the engine down and drop its loop.
+
+        Called between tasks so a fresh engine (model, KV blocks) is built for
+        the next task instead of leaking the previous one's GPU memory.
+        """
+        if self._engine is not None:
+            try:
+                self._engine.shutdown()
+            finally:
+                self._engine = None
+        if self._loop is not None:
+            self._loop.close()
+            self._loop = None
+        self._tokenizer = None
+        self._hf_config = None

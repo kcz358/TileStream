@@ -85,6 +85,8 @@ def run_task(
     batch_size: int | None,
     output_dir: str,
     log_samples: bool,
+    prefetch_factor: int = 2,
+    num_workers: int = 4,
 ) -> TaskReport:
     started = time.time()
     report = TaskReport(task=task_name)
@@ -95,7 +97,13 @@ def run_task(
     writer = SampleWriter(output_dir, task_name=task_name) if log_samples else None
     records: list[dict[str, Any]] = []
     try:
-        for unit_id, outputs in task.evaluate(model, unit_ids, batch_size=batch_size):
+        for unit_id, outputs in task.evaluate(
+            model,
+            unit_ids,
+            batch_size=batch_size,
+            prefetch_factor=prefetch_factor,
+            num_workers=num_workers,
+        ):
             try:
                 unit_records = task.process(unit_id, outputs)
             except Exception as exc:  # noqa: BLE001 - recorded, not fatal

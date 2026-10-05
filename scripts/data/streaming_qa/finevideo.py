@@ -487,6 +487,7 @@ def main() -> int:
     parser.add_argument("--model", default="deepseek-v4.1-flash")
     parser.add_argument("--api-key", default=os.environ.get("CODEBUDDY_API_KEY"))
     parser.add_argument("--max-tokens", type=int, default=4096)
+    parser.add_argument("--no-thinking", action="store_true")
     parser.add_argument("--max-attempts", type=int, default=3)
     parser.add_argument("--template-bank", type=Path, default=Path("work/finevideo_prompt_diversity/templates_150_reviewed.json"))
     parser.add_argument("--generate-templates", action="store_true")
@@ -528,7 +529,7 @@ def main() -> int:
     args.output_dir.mkdir(parents=True, exist_ok=True)
     check_run_config(args)
     invalid = 0
-    with TextClient(args.base_url, args.model, args.api_key, max_tokens=args.max_tokens) as client:
+    with TextClient(args.base_url, args.model, args.api_key, max_tokens=args.max_tokens, no_thinking=args.no_thinking) as client:
         with ThreadPoolExecutor(max_workers=args.workers) as pool:
             for offset in range(0, len(video_ids), 64):
                 futures = {}

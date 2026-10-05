@@ -40,23 +40,16 @@ docker pull kcz358/aero-realtime:inference
 docker pull kcz358/lmms-engine:aero-realtime
 ```
 
-Run the bundled offline demo with the inference image:
-
-```bash
-docker run --rm --gpus all --ipc=host \
-  -v /path/to/checkpoints:/checkpoints:ro \
-  -v "$PWD/results:/scratch/aero-realtime/results" \
-  kcz358/aero-realtime:inference \
-  python examples/offline/demo.py \
-    --model /checkpoints/aero-realtime-4B \
-    --deploy-config /scratch/vllm-omni/vllm_omni/deploy/aero_realtime.yaml
-```
-
+The inference image bundles the Aero vLLM fork with the precompiled vLLM wheel.
 The training image contains the `aero-realtime` branch of LMMs-Engine under
 `/scratch/lmms-engine`. Docker build definitions are available in
 `docker/Dockerfile.inference` and `docker/Dockerfile.train`.
 
-## Examples
+## Examples (legacy `vllm-omni`)
+
+The scripts in this section run the original `vllm-omni` Aero path and are kept
+for reference only. Current inference and evaluation run on the Aero vLLM fork
+instead; see [Evaluation](#evaluation).
 
 ### Offline video demo
 
@@ -152,16 +145,34 @@ remain external.
 ## Evaluation
 
 Evaluation uses the main branch of
-[LMMs-Eval](https://github.com/EvolvingLMMs-Lab/lmms-eval) and the shard runner
-under `scripts/eval/`.
+[LMMs-Eval](https://github.com/EvolvingLMMs-Lab/lmms-eval) and the Aero vLLM
+fork. Install the `eval` extra (`pip install -e ".[eval]"`) and run the packaged
+Hydra entry point; `task/` selects the benchmark and `eval_config.backend`
+selects the vLLM engine settings.
 
 ```bash
-export AERO_MODEL_PATH=kcz358/aero-realtime-4B
-export AERO_OUTPUT_DIR=$PWD/results/ovobench
-bash scripts/eval/launch.sh
+python -m aero_realtime.eval \
+  eval_config.backend.model=kcz358/aero-realtime-4B \
+  task=ovobench \
+  eval_config.output.dir=$PWD/results/ovobench
 ```
 
-See `scripts/eval/README.md` for sharding and hardware overrides.
+Run one process per GPU for data-parallel evaluation:
+
+```bash
+torchrun --nproc_per_node=8 -m aero_realtime.eval \
+  eval_config.backend.model=kcz358/aero-realtime-4B \
+  task=ovobench \
+  eval_config.output.dir=$PWD/results/ovobench
+```
+
+Available task groups are `ovobench`, `streamingbench`, `streamarena`,
+`proactive_video_qa`, and `omnimmi`. Override any `eval_config` field on the
+command line, e.g. `eval_config.backend.tensor_parallel_size=2` or
+`eval_config.task.limit=100`.
+
+The `scripts/eval/` shard runner is the legacy `vllm-omni` path and is kept for
+reference only.
 
 ## Citation
 

@@ -19,7 +19,9 @@ list.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+import queue
+import threading
+from collections.abc import Iterable, Iterator
 from typing import Any
 
 from lmms_eval.api.task import ConfigurableTask
@@ -71,31 +73,116 @@ class Task(ConfigurableTask):
     def process(self, unit_id: int, outputs: list[StreamSampleOutput]) -> list[dict[str, Any]]:
         raise NotImplementedError(f"{type(self).__name__} must implement process()")
 
+    def _prefetch_units(
+        self,
+        unit_ids: list[int],
+        model,
+        *,
+        max_prefetch: int,
+        workers: int,
+    ) -> Iterator[tuple[int, list[StreamSample]]]:
+        """Yield ``(unit_id, samples)`` in order while building ahead on CPUs.
+
+        DataLoader-style prefetch: ``workers`` threads build units concurrently
+        and a bounded queue holds up to ``max_prefetch`` finished units, so CPU
+        codec preprocessing overlaps the GPU-bound ``generate``. Consumption
+        order matches ``unit_ids``. Peak live units are bounded by
+        ``max_prefetch`` plus ``workers`` plus the batch being consumed; each
+        holds its codec patches in host RAM.
+        """
+        total = len(unit_ids)
+        q: queue.Queue = queue.Queue(maxsize=max_prefetch)
+        stop = threading.Event()
+
+        def produce() -> None:
+            from collections import deque
+            from concurrent.futures import ThreadPoolExecutor
+
+            executor = ThreadPoolExecutor(max_workers=workers)
+            pending: deque = deque()
+            remaining = iter(unit_ids)
+            try:
+                for _ in range(workers):
+                    unit_id = next(remaining, None)
+                    if unit_id is None:
+                        break
+                    pending.append((unit_id, executor.submit(self.build, unit_id, model)))
+                while pending and not stop.is_set():
+                    unit_id, future = pending.popleft()
+                    try:
+                        item = (unit_id, future.result(), None)
+                    except BaseException as exc:  # noqa: BLE001 - re-raised on the consumer
+                        item = (unit_id, None, exc)
+                    while not stop.is_set():
+                        try:
+                            q.put(item, timeout=0.2)
+                            break
+                        except queue.Full:
+                            continue
+                    nxt = next(remaining, None)
+                    if nxt is not None:
+                        pending.append((nxt, executor.submit(self.build, nxt, model)))
+            finally:
+                executor.shutdown(wait=False, cancel_futures=True)
+
+        thread = threading.Thread(target=produce, name="aero-prefetch", daemon=True)
+        thread.start()
+        try:
+            for _ in range(total):
+                unit_id, samples, error = q.get()
+                if error is not None:
+                    raise error
+                yield unit_id, samples
+        finally:
+            stop.set()
+
     def evaluate(
         self,
         model,
         unit_ids: list[int],
         *,
         batch_size: int | None = None,
+        prefetch_factor: int = 2,
+        num_workers: int = 4,
     ) -> list[UnitResults]:
-        """Build each unit and run the stream model over batches of samples."""
+        """Build each unit and run the stream model over batches of samples.
+
+        ``batch_size`` is resolved from the task config. ``prefetch_factor``
+        (batches buffered ahead) and ``num_workers`` (build threads per rank)
+        are pipeline settings, mirroring a DataLoader.
+        """
         from aero_realtime.eval.models.aero_stream_vllm import progress
 
         results: list[UnitResults] = []
         size = max(1, batch_size or len(unit_ids) or 1)
-        bar = progress(total=len(unit_ids), desc=str(self.config.task))
-        for start in range(0, len(unit_ids), size):
-            chunk = unit_ids[start : start + size]
-            samples: list[StreamSample] = []
-            spans: list[tuple[int, int, int]] = []
-            for unit_id in chunk:
-                unit_samples = self.build(unit_id, model)
-                spans.append((unit_id, len(samples), len(samples) + len(unit_samples)))
-                samples.extend(unit_samples)
-            outputs = model.generate(samples)
-            results.extend(
-                (unit_id, outputs[begin:end]) for unit_id, begin, end in spans
+        factor = max(1, prefetch_factor or 1)
+        workers = max(1, num_workers or 1)
+        if factor > 1 or workers > 1:
+            if hasattr(self, "media"):
+                self.media  # prime lazy media so worker threads do not race on init
+            stream: Iterable[tuple[int, list[StreamSample]]] = self._prefetch_units(
+                unit_ids, model, max_prefetch=factor * size, workers=workers
             )
+        else:
+            stream = ((unit_id, self.build(unit_id, model)) for unit_id in unit_ids)
+
+        bar = progress(total=len(unit_ids), desc=str(self.config.task))
+        samples: list[StreamSample] = []
+        spans: list[tuple[int, int, int]] = []
+        chunk: list[int] = []
+        for unit_id, unit_samples in stream:
+            spans.append((unit_id, len(samples), len(samples) + len(unit_samples)))
+            samples.extend(unit_samples)
+            chunk.append(unit_id)
+            if len(chunk) < size:
+                continue
+            outputs = model.generate(samples)
+            results.extend((uid, outputs[b:e]) for uid, b, e in spans)
+            bar.update(len(chunk))
+            samples, spans, chunk = [], [], []
+        if chunk:
+            outputs = model.generate(samples)
+            results.extend((uid, outputs[b:e]) for uid, b, e in spans)
             bar.update(len(chunk))
         bar.close()
         return results

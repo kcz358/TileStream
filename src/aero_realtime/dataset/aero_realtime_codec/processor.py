@@ -154,7 +154,8 @@ class AeroRealtimeCodecDataProcessor(AeroRealtimeDataProcessor):
             video_token_positions=built["video_token_positions"],
             video_block_coords=built["video_block_coords"],
             video_frame_block_counts=frame_block_counts,
-            frame_pts=frame_pts,
+            frame_grid_hw=frame_grid_hw,
+            block_size=self.codec_block_size,
         )
 
         # Duplicate each patch along the Qwen3-VL temporal axis (size two) so

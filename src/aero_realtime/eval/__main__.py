@@ -76,6 +76,7 @@ def _run_task(
 
     task_config = config["task"]
     output_config = config["output"]
+    pipeline_config = config.get("pipeline", {})
     dist = dist_info()
     report = run_task(
         task,
@@ -87,6 +88,8 @@ def _run_task(
         batch_size=task_config.get("batch_size"),
         output_dir=output_config["dir"],
         log_samples=output_config.get("log_samples", True),
+        prefetch_factor=pipeline_config.get("prefetch_factor", 2),
+        num_workers=pipeline_config.get("num_workers", 4),
     )
     return {
         "task": report.task,
@@ -113,8 +116,13 @@ def _run(config: dict[str, Any]) -> int:
     task_manager = TaskManager(include_path=str(_TASKS_DIR), include_defaults=False)
     model = _build_model(config["backend"])
     results = []
-    for task_name in config["task"]["names"]:
-        results.append(_run_task(task_name, config, model, task_manager))
+    try:
+        for task_name in config["task"]["names"]:
+            results.append(_run_task(task_name, config, model, task_manager))
+    finally:
+        close = getattr(model, "close", None)
+        if close is not None:
+            close()
     if dist.is_main:
         write_aggregate(output_dir, {"config": str(config_path), "tasks": results})
     return 0 if all(not result["errors"] for result in results) else 1

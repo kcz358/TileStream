@@ -44,15 +44,23 @@ def init_dist(info: DistInfo) -> None:
     """Initialize a gloo process group so ranks can barrier. No-op for one rank.
 
     gloo is used because the runtime only needs cross-rank synchronization, not
-    GPU collectives; this avoids binding NCCL to the model's GPUs.
+    GPU collectives; this avoids binding NCCL to the model's GPUs. The timeout
+    is deliberately generous: a task's runtime is the slowest rank's, and a
+    single pathological video can make one rank far slower than the rest, so a
+    short wait would kill the job while it is still making progress.
     """
     if info.world_size <= 1:
         return
+    import datetime
+
     import torch.distributed as dist
 
     if dist.is_initialized():
         return
-    dist.init_process_group(backend="gloo")
+    timeout = datetime.timedelta(
+        seconds=float(os.environ.get("AERO_EVAL_GLOO_TIMEOUT_S", "43200"))
+    )
+    dist.init_process_group(backend="gloo", timeout=timeout)
 
 
 def barrier() -> None:
