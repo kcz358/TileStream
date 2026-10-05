@@ -18,26 +18,42 @@ LOG_DIR="${REPO_DIR}/logs"
 mkdir -p "${LOG_DIR}"
 LOG_FILE="${LOG_DIR}/${STAGE}_$(date +%Y%m%d_%H%M%S)_$$.log"
 
+# Multi-node settings. Defaults reproduce single-node behavior; set WORLD_SIZE,
+# RANK, MASTER_ADDR, MASTER_PORT and GPU_NUM_PER_NODE to launch across nodes.
+export MASTER_ADDR="${MASTER_ADDR:-localhost}"
+export MASTER_PORT="${MASTER_PORT:-23456}"
+NNODES="${WORLD_SIZE:-1}"
+NODE_RANK="${RANK:-0}"
+GPU_PER_NODE="${GPU_NUM_PER_NODE:-${NGPUS:-$(nvidia-smi -L | wc -l)}}"
+
 run_training() {
     echo "Logging to ${LOG_FILE}"
     "$@" 2>&1 | tee "${LOG_FILE}"
 }
 
+torchrun_dist() {
+    torchrun \
+        --nnodes="${NNODES}" \
+        --node_rank="${NODE_RANK}" \
+        --master_addr="${MASTER_ADDR}" \
+        --master_port="${MASTER_PORT}" \
+        --nproc_per_node="${GPU_PER_NODE}" \
+        "$@"
+}
+
 case "${STAGE}" in
     stage1|stage2)
-        NGPUS="${NGPUS:-8}"
         : "${AERO_WORKSPACE:?Set AERO_WORKSPACE to the directory containing data/, pretrained_models/, and output/}"
         if [[ "${STAGE}" == "stage2" ]]; then
             : "${AERO_STAGE1_MODEL:?Set AERO_STAGE1_MODEL to the merged Stage 1 checkpoint}"
         fi
-        run_training torchrun --nproc_per_node="${NGPUS}" \
+        run_training torchrun_dist \
             -m lmms_engine.launch.cli \
             --config-path "${SCRIPT_DIR}" \
             --config-name "${STAGE}" \
             "$@"
         ;;
     codec|codec_debug)
-        NGPUS="${NGPUS:-8}"
         CONFIG_PATH="${SCRIPT_DIR}"
         CONFIG_NAME="codec_debug"
         if [[ $# -gt 0 && ( "$1" == *.yaml || "$1" == *.yml ) ]]; then
@@ -51,7 +67,7 @@ case "${STAGE}" in
             CONFIG_NAME="${CONFIG_NAME%.*}"
             shift
         fi
-        run_training torchrun --nproc_per_node="${NGPUS}" \
+        run_training torchrun_dist \
             -m aero_realtime.train \
             --config-path "${CONFIG_PATH}" \
             --config-name "${CONFIG_NAME}" \
@@ -60,6 +76,9 @@ case "${STAGE}" in
     *)
         echo "Usage: AERO_WORKSPACE=/path/to/workspace $0 {stage1|stage2} [overrides...]" >&2
         echo "       $0 codec [CONFIG.yaml] [overrides...]" >&2
+        echo "" >&2
+        echo "Multi-node: set WORLD_SIZE=<nodes> RANK=<node_index> MASTER_ADDR=<host0> \\" >&2
+        echo "            MASTER_PORT=<port> GPU_NUM_PER_NODE=<gpus> on every node." >&2
         exit 2
         ;;
 esac
