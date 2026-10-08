@@ -19,17 +19,53 @@ list.
 
 from __future__ import annotations
 
+import json
 import queue
 import threading
 from collections.abc import Iterable, Iterator
 from typing import Any
 
 from lmms_eval.api.task import ConfigurableTask
-from lmms_eval.utils import create_iterator
+from lmms_eval.utils import create_iterator, hash_string
 
 from aero_realtime.eval.models.aero_stream_vllm import StreamSample, StreamSampleOutput
 
 UnitResults = tuple[int, list[StreamSampleOutput]]
+
+# Keys a metric record may use for the model's answer, most specific first.
+_RESPONSE_KEYS = ("response", "model_answer", "pred", "answer", "choice")
+
+
+def _record_response(record: dict[str, Any]) -> str | None:
+    """Pull the model's answer text out of a metric record or its nested value."""
+    for key in _RESPONSE_KEYS:
+        value = record.get(key)
+        if isinstance(value, (str, int, float)):
+            return str(value)
+    for value in record.values():
+        if isinstance(value, dict):
+            found = _record_response(value)
+            if found is not None:
+                return found
+    return None
+
+
+def _jsonable_doc(doc: Any) -> dict[str, Any]:
+    """Drop non-JSON doc values (e.g. PIL/media) from a logged doc."""
+    if not isinstance(doc, dict):
+        return {"doc": doc}
+    out: dict[str, Any] = {}
+    for key, value in doc.items():
+        try:
+            json.dumps(value)
+        except (TypeError, ValueError):
+            continue
+        out[key] = value
+    return out
+
+
+def _loggable_doc(doc: Any) -> dict[str, Any]:
+    return {"doc": _jsonable_doc(doc)}
 
 
 class Task(ConfigurableTask):
@@ -72,6 +108,46 @@ class Task(ConfigurableTask):
 
     def process(self, unit_id: int, outputs: list[StreamSampleOutput]) -> list[dict[str, Any]]:
         raise NotImplementedError(f"{type(self).__name__} must implement process()")
+
+    def docs_for_unit(self, unit_id: int) -> list[dict[str, Any]]:
+        """Return the dataset doc(s) a unit covers, aligned with ``process`` output.
+
+        The default is 1:1 (``self.docs[unit_id]``). Grouped tasks override this
+        so the logged samples line up with their multiple metric records.
+        """
+        return [self.docs[unit_id]]
+
+    def logged_samples(
+        self, unit_id: int, records: list[dict[str, Any]]
+    ) -> list[dict[str, Any]]:
+        """Build one LMMs-Eval sample dict per metric record for a unit.
+
+        Mirrors ``_process_document_results`` in the LMMs-Eval evaluator: a
+        ``doc``/``target``/``resps``/``filtered_resps``/``doc_hash`` record with
+        the metric payload merged in. Groups that emit fewer records than docs
+        (e.g. one record for a whole SQA episode) fall back to a single line.
+        """
+        docs = self.docs_for_unit(unit_id)
+        samples: list[dict[str, Any]] = []
+        for index, record in enumerate(records):
+            doc = docs[index] if index < len(docs) else (docs[0] if docs else {})
+            sample = _loggable_doc(doc)
+            target = self.doc_to_target(doc)
+            response = _record_response(record)
+            sample.update(
+                {
+                    "doc_id": unit_id,
+                    "target": target,
+                    "resps": [response],
+                    "filtered_resps": [response],
+                    "doc_hash": hash_string(
+                        json.dumps(_jsonable_doc(doc), indent=2, default=str, ensure_ascii=False)
+                    ),
+                }
+            )
+            sample.update(record)
+            samples.append(sample)
+        return samples
 
     def _prefetch_units(
         self,

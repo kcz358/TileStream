@@ -31,6 +31,8 @@ import torch
 from aero_realtime.eval.models.codec_utils import (
     SAMPLE_RATE,
     CodecVideo,
+    load_cached_audio,
+    load_cached_codec_video,
     load_video_audio,
     preprocess_codec_video,
 )
@@ -183,6 +185,7 @@ class AeroStreamModel:
         top_k: int = 50,
         top_p: float = 0.95,
         codec: dict[str, Any] | None = None,
+        codec_cache_root: str | None = None,
     ) -> None:
         self._config = {
             "model": model,
@@ -202,6 +205,7 @@ class AeroStreamModel:
             "top_p": top_p,
         }
         self.codec_config = dict(codec or {})
+        self.codec_cache_root = codec_cache_root
         self._loop: asyncio.AbstractEventLoop | None = None
         self._engine = None
         self._tokenizer = None
@@ -259,11 +263,27 @@ class AeroStreamModel:
         }
 
     def preprocess(self, video_path: str, *, max_duration: float | None = None) -> CodecVideo:
+        if self.codec_cache_root and max_duration is None:
+            cached = load_cached_codec_video(
+                video_path,
+                codec_config=self.codec_config,
+                cache_root=self.codec_cache_root,
+            )
+            if cached is not None:
+                return cached
         return preprocess_codec_video(
             video_path, codec_config=self.codec_config, max_duration=max_duration
         )
 
     def load_audio(self, video_path: str) -> np.ndarray:
+        if self.codec_cache_root:
+            cached = load_cached_audio(
+                video_path,
+                codec_config=self.codec_config,
+                cache_root=self.codec_cache_root,
+            )
+            if cached is not None:
+                return cached
         return load_video_audio(video_path)
 
     async def _stream_inputs(self, state, index, decision_params, body_params, feedback):

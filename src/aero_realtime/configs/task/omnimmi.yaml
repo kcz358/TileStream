@@ -6,6 +6,7 @@ names:
   - speaker_identification
   - proactive_alerting
   - proactive_turntaking
+group: omnimmi
 limit: null
 offset: 0
 sandbox:

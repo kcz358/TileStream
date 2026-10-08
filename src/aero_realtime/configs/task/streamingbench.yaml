@@ -5,6 +5,7 @@ names:
   - contextual_understanding
   - omni_source_understanding
   - proactive_output
+group: streamingbench
 limit: null
 offset: 0
 batch_size: null

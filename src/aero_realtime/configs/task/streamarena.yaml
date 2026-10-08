@@ -1,6 +1,7 @@
 # @package eval_config.task
 names:
   - streamarena
+group: streamarena
 limit: null
 offset: 0
 sandbox:

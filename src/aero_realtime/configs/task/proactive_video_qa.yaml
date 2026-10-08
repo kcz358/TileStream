@@ -4,6 +4,7 @@ names:
   - proactive_video_qa_ego
   - proactive_video_qa_tv
   - proactive_video_qa_vad
+group: proactive_video_qa
 limit: null
 offset: 0
 sandbox:

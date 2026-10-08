@@ -3,6 +3,7 @@ names:
   - ovo_realtime
   - ovo_backward
   - ovo_forward
+group: ovobench
 limit: null
 offset: 0
 batch_size: null

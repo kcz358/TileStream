@@ -8,6 +8,9 @@ the ``max_duration`` ffmpeg fallback from ``stream_offline.py``.
 
 from __future__ import annotations
 
+import hashlib
+import json
+import os
 import subprocess
 import tempfile
 from dataclasses import dataclass
@@ -25,7 +28,6 @@ SAMPLE_RATE = 16000
 class CodecVideo:
     patches: torch.Tensor
     positions: torch.Tensor
-    frame_ids: list[int]
     frame_pts: list[float]
     frame_patch_counts: list[int]
     source_grid_hw: list[tuple[int, int]]
@@ -38,14 +40,14 @@ class CodecVideo:
         counts = self.frame_patch_counts[start_frame:end_frame]
         count = sum(counts)
         positions = self.positions[start : start + count].clone()
-        frame_map = {
-            frame_id: index
-            for index, frame_id in enumerate(self.frame_ids[start_frame:end_frame])
-        }
         if positions.numel():
-            positions[:, 0] = torch.tensor(
-                [frame_map[int(value)] for value in positions[:, 0]]
+            # Frame ordinal is recomputed from the patch counts, matching the
+            # training processor and the vLLM codec model (source frame ids are
+            # not part of the sparse MRoPE contract).
+            local = torch.repeat_interleave(
+                torch.arange(len(counts)), torch.tensor(counts, dtype=torch.long)
             )
+            positions[:, 0] = local.to(positions.dtype)
         return {
             "pixel_values_videos": self.patches[start : start + count],
             "video_patch_positions": positions,
@@ -104,6 +106,105 @@ def codec_args(config: dict[str, Any], duration: float) -> dict[str, Any]:
         "thread_count": int(config.get("thread_count", 1)),
         "decode_backend": str(config.get("decode_backend", "cv_reader_pixels")),
     }
+
+
+def codec_fingerprint(codec_config: dict[str, Any]) -> str:
+    """Stable ``sha256`` of a codec config, matching the training prep key."""
+    blob = json.dumps(codec_config, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(blob).hexdigest()
+
+
+def video_cache_key(path: str) -> str:
+    """Per-video key: ``sha1`` of the absolute source path, matching prep."""
+    return hashlib.sha1(os.path.abspath(path).encode("utf-8")).hexdigest()[:16]
+
+
+def codec_cache_file(cache_root: str, codec_config: dict[str, Any], path: str) -> str:
+    """Cache path ``<root>/<codec sha>/<video key>.safetensors``."""
+    return os.path.join(
+        os.path.expanduser(cache_root),
+        codec_fingerprint(codec_config),
+        f"{video_cache_key(path)}.safetensors",
+    )
+
+
+def save_codec_cache(
+    path: str,
+    video: CodecVideo,
+    audio: np.ndarray,
+    *,
+    codec_config: dict[str, Any],
+    cache_root: str,
+) -> str:
+    """Persist one video's sparse codec tensors plus its audio waveform.
+
+    The sparse layout mirrors the training prep assets: uint8 patches,
+    ``int32`` patch positions (frame ordinal, h, w), and per-frame timing
+    tables.
+    """
+    from safetensors.torch import save_file
+
+    target = codec_cache_file(cache_root, codec_config, path)
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    tensors = {
+        "patches": video.patches[:, 0].to(torch.uint8).contiguous(),
+        "patch_positions": video.positions.to(torch.int32).contiguous(),
+        "frame_pts": torch.tensor(video.frame_pts, dtype=torch.float32),
+        "frame_patch_counts": torch.tensor(video.frame_patch_counts, dtype=torch.int64),
+        "source_grid_hw": torch.tensor(video.source_grid_hw, dtype=torch.int32),
+        "audio_waveform": torch.from_numpy(np.asarray(audio, dtype=np.float32)).contiguous(),
+    }
+    tmp = target + ".tmp"
+    save_file(tensors, tmp, metadata={"codec_fingerprint": codec_fingerprint(codec_config), "source_path": os.path.abspath(path)})
+    os.replace(tmp, target)
+    return target
+
+
+def load_cached_codec_video(
+    path: str, *, codec_config: dict[str, Any], cache_root: str
+) -> CodecVideo | None:
+    """Load a cached :class:`CodecVideo`, or ``None`` on a cache miss."""
+    target = codec_cache_file(cache_root, codec_config, path)
+    if not os.path.exists(target):
+        return None
+    return _read_codec_cache(target)
+
+
+def load_cached_audio(
+    path: str, *, codec_config: dict[str, Any], cache_root: str
+) -> np.ndarray | None:
+    """Load only the cached waveform, or ``None`` on a cache miss."""
+    target = codec_cache_file(cache_root, codec_config, path)
+    if not os.path.exists(target):
+        return None
+    from safetensors import safe_open
+
+    with safe_open(target, framework="pt", device="cpu") as handle:
+        if "audio_waveform" not in handle.keys():
+            return None
+        return handle.get_tensor("audio_waveform").numpy().astype(np.float32)
+
+
+def _read_codec_cache(target: str) -> CodecVideo:
+    from safetensors import safe_open
+
+    with safe_open(target, framework="pt", device="cpu") as handle:
+        keys = set(handle.keys())
+        if not {"patches", "patch_positions", "frame_pts", "frame_patch_counts", "source_grid_hw"} <= keys:
+            raise ValueError(f"incomplete codec cache: {target}")
+        patches = handle.get_tensor("patches")
+        positions = handle.get_tensor("patch_positions")
+        frame_pts = handle.get_tensor("frame_pts").tolist()
+        counts = handle.get_tensor("frame_patch_counts").tolist()
+        grids = handle.get_tensor("source_grid_hw").tolist()
+    expanded = patches.unsqueeze(1).expand(-1, 2, -1, -1, -1).to(torch.float32).contiguous()
+    return CodecVideo(
+        patches=expanded,
+        positions=positions.to(torch.long),
+        frame_pts=[float(value) for value in frame_pts],
+        frame_patch_counts=[int(value) for value in counts],
+        source_grid_hw=[(int(h), int(w)) for h, w in grids],
+    )
 
 
 def preprocess_codec_video(
@@ -167,7 +268,7 @@ def _preprocess(path: str, codec_config: dict[str, Any]) -> CodecVideo:
     patches: list[np.ndarray] = []
     positions: list[tuple[int, int, int]] = []
     counts: list[int] = []
-    for frame_id in frame_ids:
+    for ordinal, frame_id in enumerate(frame_ids):
         frame = by_frame.get(frame_id, {})
         before = len(patches)
         for h in range(0, grid_h, 2):
@@ -176,7 +277,7 @@ def _preprocess(path: str, codec_config: dict[str, Any]) -> CodecVideo:
                 if all(coord in frame for coord in block):
                     for coord in block:
                         patches.append(frame[coord])
-                        positions.append((frame_id, *coord))
+                        positions.append((ordinal, *coord))
         counts.append(len(patches) - before)
 
     fps = float(result.summary.get("fps") or _video_fps(path))
@@ -186,7 +287,6 @@ def _preprocess(path: str, codec_config: dict[str, Any]) -> CodecVideo:
     return CodecVideo(
         patches=tensor,
         positions=torch.tensor(positions, dtype=torch.long),
-        frame_ids=frame_ids,
         frame_pts=[(frame_id - first) / fps for frame_id in frame_ids],
         frame_patch_counts=counts,
         source_grid_hw=[(grid_h, grid_w)] * len(frame_ids),
@@ -212,6 +312,12 @@ __all__ = [
     "SAMPLE_RATE",
     "CodecVideo",
     "codec_args",
+    "codec_cache_file",
+    "codec_fingerprint",
+    "load_cached_audio",
+    "load_cached_codec_video",
     "load_video_audio",
     "preprocess_codec_video",
+    "save_codec_cache",
+    "video_cache_key",
 ]

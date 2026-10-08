@@ -32,7 +32,11 @@ from typing import Any
 import hydra
 from omegaconf import DictConfig
 
-from aero_realtime.eval.config import resolved_eval_config, write_runtime_config
+from aero_realtime.eval.config import (
+    resolved_eval_config,
+    resolve_output_dir,
+    write_runtime_config,
+)
 from aero_realtime.eval.dist import bind_device, dist_info, init_dist
 
 _TASKS_DIR = Path(__file__).resolve().parent / "tasks"
@@ -58,6 +62,7 @@ def _build_model(config: dict[str, Any]):
         top_k=config.get("top_k", 50),
         top_p=config.get("top_p", 0.95),
         codec=config.get("codec"),
+        codec_cache_root=config.get("codec_cache_root"),
     )
 
 
@@ -66,6 +71,8 @@ def _run_task(
     config: dict[str, Any],
     model,
     task_manager,
+    *,
+    datetime_str: str,
 ) -> dict[str, Any]:
     from aero_realtime.eval.runtime import run_task
     from aero_realtime.eval.task import Task
@@ -90,6 +97,7 @@ def _run_task(
         log_samples=output_config.get("log_samples", True),
         prefetch_factor=pipeline_config.get("prefetch_factor", 2),
         num_workers=pipeline_config.get("num_workers", 4),
+        datetime_str=datetime_str,
     )
     return {
         "task": report.task,
@@ -102,11 +110,19 @@ def _run_task(
 
 def _run(config: dict[str, Any]) -> int:
     from lmms_eval.tasks import TaskManager
+    from lmms_eval.utils import get_datetime_str
 
-    from aero_realtime.eval.runtime import write_aggregate
+    from aero_realtime.eval.runtime import write_results
 
-    output_dir = config["output"]["dir"]
-    config_path = write_runtime_config(config, output_dir)
+    model_name = config["backend"].get("model") or ""
+    model_args = config["backend"].get("model_args", "")
+    # Task groups default the run subdirectory to their own name.
+    if not config["output"].get("group"):
+        config["output"]["group"] = config["task"].get("group")
+    output_dir = resolve_output_dir(config, model_name)
+    config["output"]["dir"] = output_dir
+    datetime_str = get_datetime_str()
+    config_path = write_runtime_config(config, output_dir, datetime_str)
     dist = dist_info()
     init_dist(dist)
     bind_device(dist)
@@ -118,13 +134,28 @@ def _run(config: dict[str, Any]) -> int:
     results = []
     try:
         for task_name in config["task"]["names"]:
-            results.append(_run_task(task_name, config, model, task_manager))
+            results.append(
+                _run_task(
+                    task_name,
+                    config,
+                    model,
+                    task_manager,
+                    datetime_str=datetime_str,
+                )
+            )
     finally:
         close = getattr(model, "close", None)
         if close is not None:
             close()
     if dist.is_main:
-        write_aggregate(output_dir, {"config": str(config_path), "tasks": results})
+        path = write_results(
+            output_dir,
+            model_name=model_name,
+            model_args=model_args,
+            tasks=results,
+            datetime_str=datetime_str,
+        )
+        print(f"[aero-eval] results written to {path}")
     return 0 if all(not result["errors"] for result in results) else 1
 
 

@@ -1,0 +1,154 @@
+#!/usr/bin/env python
+# coding=utf-8
+"""Precompute the eval codec cache offline.
+
+Reuses each task's own media resolution (``Task.items`` / ``Task.build``) to
+enumerate the exact videos the evaluation will request, then decodes them once
+and writes per-video safetensors under ``<cache_root>/<sha256(codec)>``. The eval
+runtime reads those directly, so ``AeroStreamModel.preprocess`` no longer decodes
+video on the fly for prefetched units.
+
+The codec config must match ``eval_config.backend.codec`` byte for byte because
+the cache key is its canonical ``sha256`` (defaults to the packaged backend).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import multiprocessing as mp
+import os
+import sys
+from pathlib import Path
+from typing import Any
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "src"))
+
+import numpy as np
+import torch
+
+from aero_realtime.eval.models.codec_utils import (
+    CodecVideo,
+    codec_cache_file,
+    codec_fingerprint,
+    preprocess_codec_video,
+    save_codec_cache,
+)
+
+
+class _PathCollector:
+    """Model stand-in that records the videos a task declares, decoding nothing."""
+
+    def __init__(self) -> None:
+        self.paths: list[str] = []
+        self.seen: set[str] = set()
+
+    def _dummy(self) -> CodecVideo:
+        return CodecVideo(
+            patches=torch.zeros((0, 2, 3, 16, 16), dtype=torch.float32),
+            positions=torch.zeros((0, 3), dtype=torch.long),
+            frame_pts=[],
+            frame_patch_counts=[],
+            source_grid_hw=[],
+        )
+
+    def preprocess(self, video_path: str, *, max_duration: float | None = None) -> CodecVideo:
+        if video_path not in self.seen:
+            self.seen.add(video_path)
+            self.paths.append(video_path)
+        return self._dummy()
+
+    def load_audio(self, video_path: str) -> np.ndarray:
+        if video_path not in self.seen:
+            self.seen.add(video_path)
+            self.paths.append(video_path)
+        return np.zeros(0, dtype=np.float32)
+
+
+def _load_codec_config(path: str) -> dict[str, Any]:
+    from omegaconf import OmegaConf
+
+    loaded = OmegaConf.to_container(OmegaConf.load(path), resolve=True)
+    if not isinstance(loaded, dict):
+        raise ValueError(f"codec config must be a mapping: {path}")
+    codec = loaded.get("codec", loaded)
+    if not isinstance(codec, dict) or not codec:
+        raise ValueError(f"no codec settings found in {path}")
+    return codec
+
+
+def _collect_tasks(task_names: list[str], limit: int | None, offset: int) -> list[str]:
+    from lmms_eval.tasks import TaskManager
+
+    from aero_realtime.eval.task import Task
+
+    tasks_dir = ROOT / "src" / "aero_realtime" / "eval" / "tasks"
+    manager = TaskManager(include_path=str(tasks_dir), include_defaults=False)
+    collector = _PathCollector()
+    for name in task_names:
+        task = manager.load_task_or_group(name)[name]
+        if not isinstance(task, Task):
+            raise TypeError(f"{name!r} did not resolve to a stream task")
+        for unit_id in task.items(rank=0, world_size=1, limit=limit, offset=offset):
+            task.build(unit_id, collector)
+        print(f"[codec-cache] resolved {name}", flush=True)
+    return collector.paths
+
+
+def _build_one(args: tuple) -> tuple[str, str | None]:
+    video_path, codec_config, cache_root, skip_existing = args
+    target = codec_cache_file(cache_root, codec_config, video_path)
+    if skip_existing and os.path.exists(target):
+        return video_path, None
+    try:
+        video = preprocess_codec_video(video_path, codec_config=codec_config)
+        from aero_realtime.eval.models.codec_utils import load_video_audio
+
+        audio = load_video_audio(video_path)
+        save_codec_cache(
+            video_path, video, audio, codec_config=codec_config, cache_root=cache_root
+        )
+        return video_path, None
+    except Exception as error:  # noqa: BLE001 - reported, not fatal
+        return video_path, f"{type(error).__name__}: {error}"
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Precompute the eval codec cache")
+    parser.add_argument("cache_root")
+    parser.add_argument(
+        "--codec-config",
+        default=str(ROOT / "src" / "aero_realtime" / "configs" / "backend" / "aero_stream_vllm.yaml"),
+    )
+    parser.add_argument("--tasks", required=True, help="comma-separated task names")
+    parser.add_argument("--limit", type=int, default=None)
+    parser.add_argument("--offset", type=int, default=0)
+    parser.add_argument("--num-workers", type=int, default=8)
+    parser.add_argument("--force", action="store_true", help="recompute cached videos")
+    args = parser.parse_args()
+
+    codec_config = _load_codec_config(args.codec_config)
+    fingerprint = codec_fingerprint(codec_config)
+    cache_root = os.path.abspath(os.path.expanduser(args.cache_root))
+    task_names = [name.strip() for name in args.tasks.split(",") if name.strip()]
+
+    paths = _collect_tasks(task_names, args.limit, args.offset)
+    print(f"[codec-cache] {len(paths)} unique videos -> {cache_root}/{fingerprint}")
+
+    work = [(path, codec_config, cache_root, not args.force) for path in paths]
+    if args.num_workers <= 1:
+        results = [_build_one(item) for item in work]
+    else:
+        with mp.get_context("spawn").Pool(args.num_workers) as pool:
+            results = pool.map(_build_one, work, chunksize=1)
+
+    failures = [(path, error) for path, error in results if error]
+    for path, error in failures:
+        print(f"[codec-cache] FAIL {path}: {error}", flush=True)
+    print(f"[codec-cache] done: {len(paths) - len(failures)} ok, {len(failures)} failed")
+    return 0 if not failures else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

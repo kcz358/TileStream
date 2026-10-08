@@ -5,7 +5,10 @@ defaults:
 
 eval_config:
   output:
-    dir: results/eval
+    # Base results dir. When `group` is set, artifacts land in
+    # `<dir>/<sanitized-model>/<group>/`; otherwise directly in `<dir>`.
+    dir: results
+    group: null
     log_samples: true
   # Pipeline concerns shared by every task: how work units are prepared for the
   # model. Units are built on CPU threads so codec preprocessing overlaps the

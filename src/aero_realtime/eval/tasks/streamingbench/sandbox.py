@@ -189,6 +189,11 @@ class StreamingBenchTask(Task):
                 return group
         raise KeyError(f"doc_id {doc_id} is not part of any sequential group")
 
+    def docs_for_unit(self, unit_id: int) -> list[dict[str, Any]]:
+        if self.kind == "sqa":
+            return [self.docs[doc_id] for doc_id in self._sqa_group(unit_id)]
+        return [self.docs[unit_id]]
+
     def build(self, unit_id: int, model) -> list[StreamSample]:
         if self.kind == "proactive":
             return [self._proactive_sample(self.docs[unit_id], model)]

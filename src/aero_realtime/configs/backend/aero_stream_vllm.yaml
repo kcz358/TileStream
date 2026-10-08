@@ -11,6 +11,9 @@ limit_mm_per_prompt: 4096
 temperature: 0.7
 top_k: 50
 top_p: 0.95
+# Root of the offline codec cache. Videos are read from
+# <root>/<sha256(codec)>/<video_key>.safetensors; a miss falls back to decoding.
+codec_cache_root: null
 codec:
   frame_sampling_mode: fps
   sample_fps: 30
