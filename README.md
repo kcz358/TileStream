@@ -142,6 +142,27 @@ The workspace must contain the dataset and initialization paths referenced by
 the YAML files. The launcher only starts training; environment and data setup
 remain external.
 
+For FP8 training on H20, install the `fp8` extra alongside the training
+environment (torchao 0.15.0 is paired with PyTorch 2.9.1). The three-step
+`scripts/train/stream_fp8.yaml` config uses real video/audio data, an unfrozen
+language model, RMPad, FP8 MLPs with FP8 all-gather, and compiled MLPs:
+
+```bash
+pip install -e ".[fp8]"
+bash scripts/train/launch.sh codec scripts/train/stream_fp8.yaml \
+  trainer_args.output_dir=outputs/my_fp8_run
+```
+
+`trainer_args.fp8_config` and `trainer_args.compile_config` are independent;
+set either to `null` to disable it. Their `include` and `exclude` lists match
+full module names with globs, with exclusions taking precedence. FP8 selects
+Linear modules; compile selects whole modules and rejects overlapping parent
+and child selections. FP8 all-gather requires the tensorwise recipe and does
+not change `reduce_dtype`. The config saves a final checkpoint; increasing
+`trainer_args.max_steps` with the same output directory resumes training.
+The example sets `model_config.monkey_patch_kwargs.swiglu=false` so Inductor
+compiles native SwiGLU while retaining Liger's fused loss and normalization.
+
 ## Evaluation
 
 Evaluation uses the main branch of

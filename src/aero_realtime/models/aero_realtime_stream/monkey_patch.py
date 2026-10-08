@@ -9,10 +9,10 @@ from .modeling import AeroRealtimeStreamForConditionalGeneration
 
 
 @MONKEY_PATCHER.register("aero_realtime_stream", "liger")
-def apply_liger_stream(model: PreTrainedModel = None, **kwargs):
+def apply_liger_stream(model: PreTrainedModel = None, swiglu: bool = True, **kwargs):
     if not isinstance(model, AeroRealtimeStreamForConditionalGeneration):
         raise TypeError("aero_realtime_stream model required")
-    family_liger_fn(model.config.backbone_family)(model=model.language_model, **kwargs)
+    family_liger_fn(model.config.backbone_family)(model=model.language_model, swiglu=swiglu, **kwargs)
     from .stream_liger import aero_realtime_stream_lce_forward
 
     AeroRealtimeStreamForConditionalGeneration.forward = aero_realtime_stream_lce_forward

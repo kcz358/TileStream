@@ -26,6 +26,8 @@ license = { text = "MIT" }
 dependencies = []
 
 [project.optional-dependencies]
+fp8 = ["torchao==0.15.0"]
+
 # Training stack: the LMMs-Engine training dependencies and the shared
 # data/feature utilities it relies on. Install with
 # `pip install -e ".[train]"`.
