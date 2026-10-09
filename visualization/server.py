@@ -42,7 +42,6 @@ for _p in (
 
 import llava_video as LV  # noqa: E402  (sets its own sys.path on import)
 
-DEFAULT_CODEC_CKPT = "/sn-post/kckczhang/checkpoints/aero-realtime-codec-8B-init"
 DEFAULT_STREAM_CKPT = "/sn-post/kckczhang/checkpoints/aero-realtime-stream-qwen3-vl-8B-init"
 DEFAULT_DATA_ROOT = "/sn-post/kckczhang/data/LLaVA-Video-178K"
 
@@ -153,12 +152,9 @@ def _get_processor(model_type: str, processor_name: str):
         proc = _PROC_CACHE.get(key)
         if proc is not None:
             return proc
-        extra = {"rt_pad_label_mask_ratio": 0.0, "codec_patch_size": 16, "codec_block_size": 2}
-        if model_type == "stream":
-            extra["default_text_hz"] = 13
-            proc = LV._build_processor("aero_realtime_stream", processor_name, extra)
-        else:
-            proc = LV._build_processor("aero_realtime_codec", processor_name, extra)
+        extra = {"rt_pad_label_mask_ratio": 0.0, "codec_patch_size": 16, "codec_block_size": 2,
+                 "default_text_hz": 13}
+        proc = LV._build_processor("aero_realtime_stream", processor_name, extra)
         _PROC_CACHE[key] = proc
         return proc
 
@@ -416,10 +412,8 @@ def _build_frames_response(body: dict) -> dict:
     parquet = body["parquet"]
     index = int(body["index"])
     data_folder = body.get("data_folder") or DEFAULT_DATA_ROOT
-    model_type = body.get("model_type") or "codec"
-    processor_name = body.get("processor_name") or (
-        DEFAULT_STREAM_CKPT if model_type == "stream" else DEFAULT_CODEC_CKPT
-    )
+    model_type = body.get("model_type") or "stream"
+    processor_name = body.get("processor_name") or DEFAULT_STREAM_CKPT
     text_hz = body.get("text_hz")
     max_frames = int(body.get("max_frames") or 120)
     frame_side = int(body.get("frame_side") or 512)
@@ -665,7 +659,6 @@ INDEX_HTML = r"""<!DOCTYPE html>
     <input class="wide" id="dataFolder" type="text"/>
     <label>model</label>
     <select id="modelType">
-      <option value="codec">codec</option>
       <option value="stream">stream</option>
     </select>
     <label>text_hz</label>

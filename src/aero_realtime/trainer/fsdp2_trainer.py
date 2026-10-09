@@ -1,20 +1,13 @@
 # coding=utf-8
 from __future__ import annotations
 
-import lmms_engine.models.utils as model_utils
 from loguru import logger
 from lmms_engine.train.fsdp2.fsdp2_trainer import FSDP2SFTTrainer
 from lmms_engine.train.registry import TRAINER_REGISTER
 
-from ..models.aero_realtime_codec.flops import AeroRealtimeCodecFlopsCounter
-
 
 @TRAINER_REGISTER.register("aero_realtime_codec_fsdp2_trainer")
 class AeroRealtimeCodecFSDP2Trainer(FSDP2SFTTrainer):
-    def __init__(self, *args, **kwargs) -> None:
-        super().__init__(*args, **kwargs)
-        model_utils.flops_counter = AeroRealtimeCodecFlopsCounter(self.model.config)
-
     def prepare_model(self) -> None:
         fp8_config = getattr(self.args, "fp8_config", None)
         self._fp8_names = []

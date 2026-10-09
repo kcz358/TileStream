@@ -1,28 +1,196 @@
+# coding=utf-8
+"""Stream data processor: build Aero sequences from prepared sparse samples.
+
+Consumes the prepared messages JSON, sparse patches, per-frame timing and the
+clip waveform, and produces the model inputs:
+
+    input_ids, text_stream_ids, labels, position_ids[3,L],
+    pixel_values_videos[N,2,3,16,16], video_patch_positions[N,3],
+    video_frame_patch_counts[F], video_source_grid_hw[F,2],
+    input_features, audio_attention_mask
+
+Video/audio interleaving uses one-second windows:
+
+    A[0,1), V[0,1), A[1,2), V[1,2), ...
+
+Each video span contains the selected blocks from every source frame in its window.
+"""
+
+from __future__ import annotations
+
+import json
 import math
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import torch
 
+from lmms_engine.datasets.processor import ProcessorConfig
+from lmms_engine.datasets.processor.aero_realtime_processor import AeroRealtimeDataProcessor
 from lmms_engine.mapping_func import register_processor
+from lmms_engine.utils.data_utils import DataUtilities
 
-from ..aero_realtime_codec.processor import AeroRealtimeCodecDataProcessor
+from .sparse_mrope import build_sparse_mrope_position_ids
 
 
 @register_processor("aero_realtime_stream")
-class AeroRealtimeStreamDataProcessor(AeroRealtimeCodecDataProcessor):
+class AeroRealtimeStreamDataProcessor(AeroRealtimeDataProcessor):
+    """Aero Realtime processor for sparse codec video samples at a fixed text rate."""
+
     fixed_rate_text = True
 
-    def __init__(self, config):
+    def __init__(self, config: ProcessorConfig) -> None:
         super().__init__(config)
+        self.codec_patch_size = int((config.extra_kwargs or {}).get("codec_patch_size", 16))
+        self.codec_block_size = int((config.extra_kwargs or {}).get("codec_block_size", 2))
         self.default_text_hz = int((config.extra_kwargs or {}).get("default_text_hz", 13))
         self._text_hz = self.default_text_hz
 
-    def process_prepared(self, *, text_hz=None, **kwargs):
+    # ------------------------------------------------------------------
+    # Sample entry point
+    # ------------------------------------------------------------------
+    def process_prepared(
+        self,
+        *,
+        messages_json: str,
+        realtime: bool,
+        sparse_patches: torch.Tensor,
+        sparse_positions: torch.Tensor,
+        frame_pts: Sequence[float],
+        frame_patch_counts: Sequence[int],
+        frame_grid_hw: Sequence[Sequence[int]],
+        frame_gop_ids: Sequence[int],
+        audio_waveform,
+        audio_sampling_rate: int,
+        text_hz=None,
+    ) -> Dict[str, Any]:
+        """Build one processed sample from prepared sparse inputs.
+
+        ``audio_waveform`` is the clip's mono waveform (numpy or tensor); the
+        feature extractor and chunking run here, exactly as in
+        AeroRealtimeDataProcessor.
+        """
         self._text_hz = int(text_hz or self.default_text_hz)
         if self._text_hz not in (13, 25):
             raise ValueError("text_hz must be 13 or 25")
-        return super().process_prepared(**kwargs)
 
-    def _encode_audio(self, waveform, sampling_rate):
+        audio_features, audio_attention_mask = self._encode_audio(
+            audio_waveform, int(audio_sampling_rate)
+        )
+        messages = json.loads(messages_json)
+        hf_messages = self._to_hf_messages(messages)
+        realtime_segments = self._realtime_segments(messages) if realtime else []
+        qa_pairs = []
+        if not realtime:
+            qa_pairs, video_messages = self._extract_qa_pairs(hf_messages)
+            if any(self._is_video_message(message) for message in video_messages):
+                hf_messages = video_messages
+            else:
+                qa_pairs = []
+        elif any(self._is_video_message(message) for message in hf_messages):
+            hf_messages = [
+                message for message in hf_messages if message["role"] == "system"
+            ] + [{
+                "role": "user",
+                "content": [
+                    item
+                    for message in hf_messages
+                    for item in message["content"]
+                    if item.get("type") == "video"
+                ],
+            }]
+
+        unit = self.codec_block_size ** 2
+        n_patches = int(sparse_patches.shape[0])
+        if n_patches % unit != 0:
+            raise ValueError(f"patch count {n_patches} not a multiple of block_size^2={unit}")
+        if int(sparse_positions.shape[0]) != n_patches:
+            raise ValueError(
+                f"{n_patches} patches but {int(sparse_positions.shape[0])} positions"
+            )
+        if sum(int(c) for c in frame_patch_counts) != n_patches:
+            raise ValueError("frame_patch_counts do not sum to the patch count")
+
+        frame_ordinals = torch.repeat_interleave(
+            torch.arange(len(frame_patch_counts), device=sparse_positions.device),
+            torch.as_tensor(frame_patch_counts, device=sparse_positions.device),
+        )
+        if int(frame_ordinals.numel()) != n_patches:
+            raise ValueError("dense frame ordinals do not match the patch count")
+        sparse_positions = sparse_positions.clone()
+        sparse_positions[:, 0] = frame_ordinals.to(sparse_positions.dtype)
+
+        # Number of merged visual tokens contributed by each frame.
+        frame_block_counts = [int(c) // unit for c in frame_patch_counts]
+
+        # Original merged coordinates (h//2, w//2) of each selected block, in
+        # merger order (one entry per 4 patches).
+        merged = sparse_positions[:, 1:] // self.codec_block_size
+        block_coords = [(int(h), int(w)) for h, w in merged.tolist()[::unit]]
+
+        built = self._build_codec_sequence(
+            hf_messages=hf_messages,
+            frame_block_counts=frame_block_counts,
+            frame_pts=list(frame_pts),
+            audio_attention_mask=audio_attention_mask,
+            realtime_segments=realtime_segments,
+            qa_pairs=qa_pairs,
+        )
+        built["video_block_coords"] = block_coords
+
+        tail_slots = sum(
+            len(self.processor.tokenizer.encode(answer, add_special_tokens=False))
+            for _, answer in qa_pairs
+        ) if not getattr(self, "fixed_rate_text", False) else 0
+        if tail_slots:
+            chunk_mel = int(self.processor.audio_length_per_tok)
+            chunk_enc = chunk_mel // 2
+            audio_features = torch.cat(
+                [audio_features, audio_features.new_zeros((tail_slots, audio_features.shape[-2], chunk_mel))]
+            )
+            audio_attention_mask = torch.cat(
+                [audio_attention_mask, audio_attention_mask.new_ones((tail_slots, chunk_enc))]
+            )
+
+        if self.rt_pad_label_mask_ratio > 0.0:
+            labels = built["labels"]
+            rt_pad_mask = labels == self.rt_pad_id
+            if rt_pad_mask.any() and not getattr(self, "fixed_rate_text", False):
+                drop = torch.rand_like(labels, dtype=torch.float) < self.rt_pad_label_mask_ratio
+                built["labels"] = labels.masked_fill(rt_pad_mask & drop, -100)
+
+        position_ids = build_sparse_mrope_position_ids(
+            input_ids=built["input_ids"],
+            video_token_positions=built["video_token_positions"],
+            video_block_coords=built["video_block_coords"],
+            video_frame_block_counts=frame_block_counts,
+            frame_grid_hw=frame_grid_hw,
+            block_size=self.codec_block_size,
+        )
+
+        # Duplicate each patch along the Qwen3-VL temporal axis (size two) so
+        # the patch embedding sees a [temporal, C, P, P] volume per patch.  The
+        # two copies are the same source patch; adjacent frames are never paired.
+        sparse_patches = sparse_patches.unsqueeze(1).expand(-1, 2, -1, -1, -1).contiguous()
+
+        return {
+            "input_ids": built["input_ids"].unsqueeze(0),
+            "text_stream_ids": built["text_stream_ids"].unsqueeze(0),
+            "labels": built["labels"].unsqueeze(0),
+            "position_ids": position_ids.unsqueeze(1),  # [3, 1, L]
+            "pixel_values_videos": sparse_patches,
+            "video_patch_positions": sparse_positions.to(torch.long),
+            "video_frame_patch_counts": torch.tensor(frame_patch_counts, dtype=torch.long),
+            "video_source_grid_hw": torch.tensor(frame_grid_hw, dtype=torch.long),
+            "input_features": audio_features,
+            "audio_attention_mask": audio_attention_mask.to(torch.long),
+        }
+
+    def _encode_audio(self, waveform, sampling_rate: int):
+        """Feature-extract one-second waveform chunks.
+
+        The waveform is split into one-second windows, feature-extracted and
+        chunked, so a fixed text Hz occupies a predictable number of audio slots.
+        """
         if isinstance(waveform, torch.Tensor):
             waveform = waveform.detach().cpu().float().numpy()
         if sampling_rate != self.sampling_rate:
@@ -48,13 +216,67 @@ class AeroRealtimeStreamDataProcessor(AeroRealtimeCodecDataProcessor):
         mask = torch.arange(features.shape[-1] // 2)[None, :] < torch.tensor(enc_lengths)[:, None]
         return features, mask.long()
 
-    def _build_codec_sequence(self, *, hf_messages, frame_block_counts, frame_pts,
-                              audio_attention_mask, realtime_segments, qa_pairs):
-        tok = self.tokenizer
-        ids = []
-        labels = []
-        video_positions = []
-        video_coords = []
+    # ------------------------------------------------------------------
+    # Message conversion
+    # ------------------------------------------------------------------
+    @staticmethod
+    def _to_hf_messages(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """Convert the stored message list into HF content-item form."""
+        hf = []
+        for m in messages:
+            role = m.get("role", "user")
+            content = m.get("content")
+            items = []
+            if isinstance(content, list):
+                for item in content:
+                    if not isinstance(item, dict):
+                        continue
+                    ctype = item.get("type", "text")
+                    if ctype == "video_url":
+                        items.append({"type": "video", "video": item.get("video_url")})
+                    elif ctype == "text" and item.get("text"):
+                        items.append({"type": "text", "text": item["text"]})
+            elif isinstance(content, str):
+                items.append({"type": "text", "text": content})
+            hf.append({"role": role, "content": items})
+        return hf
+
+    @staticmethod
+    def _realtime_segments(messages: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        segs = []
+        for m in messages:
+            if m.get("role") in ("user", "assistant") and m.get("time") is not None:
+                text = ""
+                content = m.get("content")
+                if isinstance(content, list):
+                    text = " ".join(
+                        it.get("text", "") for it in content if isinstance(it, dict) and it.get("text")
+                    )
+                elif isinstance(content, str):
+                    text = content
+                if text:
+                    segs.append({"role": m["role"], "time": float(m["time"]), "text": text})
+        return segs
+
+    # ------------------------------------------------------------------
+    # Sequence construction
+    # ------------------------------------------------------------------
+    def _build_codec_sequence(
+        self,
+        *,
+        hf_messages,
+        frame_block_counts: List[int],
+        frame_pts: List[float],
+        audio_attention_mask: torch.Tensor,
+        realtime_segments: List[Dict[str, Any]],
+        qa_pairs: List[Tuple[str, str]],
+    ) -> Dict[str, Any]:
+        """Place each window of audio before that window's sparse video blocks."""
+        tok = self.processor.tokenizer
+        ids: List[int] = []
+        labels: List[int] = []
+        video_positions: List[int] = []
+        video_coords: List[Tuple[int, int]] = []
         audio_id = self.audio_token_id
         video_id = self.video_token_id
         pad_id = self.rt_pad_id
@@ -69,7 +291,7 @@ class AeroRealtimeStreamDataProcessor(AeroRealtimeCodecDataProcessor):
         for special_id in (fill_id, rate_id, eos_id):
             if special_id is None or special_id == tok.unk_token_id:
                 raise ValueError("stream tokenizer is missing realtime special tokens")
-        streams = []
+        streams: List[Dict[str, Any]] = []
         if realtime_segments:
             streams = realtime_segments
         else:
@@ -77,8 +299,8 @@ class AeroRealtimeStreamDataProcessor(AeroRealtimeCodecDataProcessor):
                 if question:
                     streams.append({"role": "user", "time": 0, "text": question})
                 streams.append({"role": "assistant", "time": max(0, n_windows - 1), "text": answer})
-        scheduled = {}
-        pending = []
+        scheduled: Dict[int, List[List[int]]] = {}
+        pending: List[List[Any]] = []
         for seg in sorted(streams, key=lambda s: s["time"]):
             second = max(0, int(seg["time"]))
             tokens = tok.encode(seg["text"], add_special_tokens=False)
@@ -127,6 +349,17 @@ class AeroRealtimeStreamDataProcessor(AeroRealtimeCodecDataProcessor):
                     pending.remove(active)
             second += 1
         input_ids = torch.tensor(ids, dtype=torch.long)
-        return {"input_ids": input_ids, "text_stream_ids": input_ids.clone(),
-                "labels": torch.tensor(labels, dtype=torch.long),
-                "video_token_positions": video_positions, "video_block_coords": video_coords}
+        return {
+            "input_ids": input_ids,
+            "text_stream_ids": input_ids.clone(),
+            "labels": torch.tensor(labels, dtype=torch.long),
+            "video_token_positions": video_positions,
+            "video_block_coords": video_coords,
+        }
+
+    @staticmethod
+    def _is_video_message(message: Dict[str, Any]) -> bool:
+        content = message.get("content")
+        if isinstance(content, list):
+            return any(isinstance(i, dict) and i.get("type") == "video" for i in content)
+        return False

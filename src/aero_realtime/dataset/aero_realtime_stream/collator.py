@@ -1,5 +1,5 @@
 # coding=utf-8
-"""Collator for codec samples.
+"""Collator for stream samples.
 
 Pads text tensors to the batch maximum, concatenates patch and audio tensors
 across samples, preserves each sample's frame-count vectors, and pads position
@@ -17,7 +17,7 @@ from lmms_engine.datasets.collator.aero_realtime_collator import AeroRealtimeCol
 POSITION_PAD_VALUE = 1
 
 
-class AeroRealtimeCodecCollator:
+class AeroRealtimeStreamCollator:
     def __init__(self, processor) -> None:
         self.processor = processor
 

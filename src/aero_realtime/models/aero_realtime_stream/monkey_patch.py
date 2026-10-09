@@ -5,7 +5,7 @@ from transformers import PreTrainedModel
 from lmms_engine.models.aero_realtime.backbone_registry import family_liger_fn, family_rmpad_fn
 from lmms_engine.models.monkey_patch import MONKEY_PATCHER
 
-from .modeling import AeroRealtimeStreamForConditionalGeneration
+from .modeling_aero_realtime_stream import AeroRealtimeStreamForConditionalGeneration
 
 
 @MONKEY_PATCHER.register("aero_realtime_stream", "liger")
@@ -29,7 +29,7 @@ def apply_rmpad_stream(model: PreTrainedModel = None):
 
 
 def _restore_merged_features(output, context):
-    from ..aero_realtime_codec.sparse_vit_ops import _return_and_restore_order
+    from .sparse_vit_ops import _return_and_restore_order
 
     return _return_and_restore_order(
         output,
@@ -51,7 +51,7 @@ def apply_vit_frame_parallel_stream(model: PreTrainedModel = None):
     import lmms_engine.parallel.process_group_manager as pgm
     from lmms_engine.parallel.vit_parallel.frame_parallel import wrap_vit_forward
 
-    from ..aero_realtime_codec.sparse_vit_ops import input_dispatch
+    from .sparse_vit_ops import input_dispatch
 
     manager = getattr(pgm, "process_group_manager", None)
     if manager is None or manager.dp_cp_world_size <= 1:

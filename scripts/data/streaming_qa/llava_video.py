@@ -936,7 +936,7 @@ def _load_video_inputs(video_path: str, duration: Optional[float]):
     """Reuse the training-time on-the-fly codec path to get one prepared sample."""
     import numpy as np
 
-    from aero_realtime.dataset.aero_realtime_codec.iterable import (
+    from aero_realtime.dataset.aero_realtime_stream.iterable import (
         _codec_args,
         _frame_pts_from_ids,
         _restore_sparse_frames,
@@ -999,7 +999,6 @@ def run_check(args: argparse.Namespace) -> int:
     extra_kwargs = {"rt_pad_label_mask_ratio": 0.0, "codec_patch_size": 16, "codec_block_size": 2}
     processors = {}
     specs = (
-        ("codec", "aero_realtime_codec", args.processor_name, {}),
         ("stream", "aero_realtime_stream", args.stream_processor_name, {"default_text_hz": 13}),
     )
     for label, proc_type, proc_name, extra in specs:
@@ -1096,11 +1095,6 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--max-samples", type=int, default=20)
     parser.add_argument("--refill-lookback", type=float, default=8.0, help="seconds before the point to caption")
     parser.add_argument("--refill-fps", type=float, default=2.0, help="frames per second fed to refill")
-    parser.add_argument(
-        "--processor-name",
-        default="/sn-post/kckczhang/checkpoints/aero-realtime-codec-8B-init",
-        help="codec init checkpoint dir used by the step-6 processor check",
-    )
     parser.add_argument(
         "--stream-processor-name",
         default="/sn-post/kckczhang/checkpoints/aero-realtime-stream-qwen3-vl-8B-init",

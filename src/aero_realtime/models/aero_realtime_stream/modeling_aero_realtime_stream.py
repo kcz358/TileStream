@@ -1,63 +1,56 @@
-# coding=utf-8
-"""Aero Realtime Codec: Aero Realtime with a sparse per-frame video path.
-
-Keeps Aero's audio tower, audio projector, language model, text stream, logits
-and loss exactly as-is, and replaces only the *video* feature path with the
-sparse Qwen3-VL encoder (:class:`AeroRealtimeSparseVisionModel`).  Dense
-``video_grid_thw`` position construction is never used: codec samples supply
-explicit ``position_ids`` and per-patch original coordinates.
-"""
-
-from __future__ import annotations
-
 from typing import List, Optional, Tuple, Union
 
 import torch
 import torch.nn as nn
-
-from transformers.modeling_outputs import CausalLMOutputWithPast
-
+from torch.distributed.tensor import DTensor
+from transformers.modeling_outputs import BaseModelOutput
+from transformers.models.qwen2_audio.modeling_qwen2_audio import Qwen2AudioEncoder
 from lmms_engine.models.aero_realtime.modeling_aero_realtime import (
     AeroRealtimeCausalLMOutputWithPast,
     AeroRealtimeForConditionalGeneration,
 )
 
-from .configuration_aero_realtime_codec import AeroRealtimeCodecConfig
+from .configuration_aero_realtime_stream import AeroRealtimeStreamConfig
 from .modeling_sparse_vision import AeroRealtimeSparseVisionModel
 
 
-class AeroRealtimeCodecForConditionalGeneration(AeroRealtimeForConditionalGeneration):
-    """Aero Realtime with the sparse, frame-isolated codec video encoder."""
+class ChunkedQwen2AudioEncoder(Qwen2AudioEncoder):
+    def forward(self, input_features, attention_mask=None, **kwargs):
+        features = input_features.to(self.conv1.weight.dtype)
+        states = torch.nn.functional.gelu(self.conv1(features))
+        states = torch.nn.functional.gelu(self.conv2(states)).transpose(1, 2)
+        position_weight = self.embed_positions.weight
+        if isinstance(position_weight, DTensor):
+            position_weight = position_weight.full_tensor()
+        states = states + position_weight[:states.shape[1]]
+        states = torch.nn.functional.dropout(states, p=self.dropout, training=self.training)
+        for layer in self.layers:
+            if self.training and torch.rand([]) < self.layerdrop:
+                continue
+            states = layer(states, attention_mask=None, **kwargs)
+        states = self.avg_pooler(states.transpose(1, 2)).transpose(1, 2)
+        return BaseModelOutput(last_hidden_state=self.layer_norm(states))
 
-    config_class = AeroRealtimeCodecConfig
 
-    def __init__(self, config: AeroRealtimeCodecConfig):
-        super().__init__(config)
-        # Swap the dense vision tower for the sparse one, sharing the same
-        # Qwen3-VL vision config so released weights load unchanged.
-        self.vision_tower = AeroRealtimeSparseVisionModel._from_config(config.vision_config)
+class AeroRealtimeStreamForConditionalGeneration(AeroRealtimeForConditionalGeneration):
+    config_class = AeroRealtimeStreamConfig
+    _tied_weights_keys = {}
 
-    # ------------------------------------------------------------------
-    # Sparse vision entry point
-    # ------------------------------------------------------------------
-    def get_sparse_vision_features(
-        self,
-        pixel_values_videos: torch.FloatTensor,
-        video_patch_positions: torch.LongTensor,
-        video_frame_patch_counts: torch.LongTensor,
-        video_source_grid_hw: torch.LongTensor,
-    ) -> torch.Tensor:
-        """Encode sparse codec patches; one feature per selected 2x2 block."""
-        from .flops import record_sparse_vision_work
+    @property
+    def spatial_merge_unit(self):
+        return self.vision_tower.spatial_merge_unit
 
-        record_sparse_vision_work(video_frame_patch_counts.detach().cpu().tolist())
-        out = self.vision_tower(
-            pixel_values_videos,
-            video_patch_positions,
-            video_frame_patch_counts,
-            video_source_grid_hw,
-        )
-        return out.merged
+    def __init__(self, config):
+        AeroRealtimeForConditionalGeneration.__init__(self, config)
+        self.audio_tower = ChunkedQwen2AudioEncoder(config.audio_config)
+        self.multi_modal_projector = torch.nn.Linear(config.audio_hidden_size, config.hidden_size)
+        if config.backbone_family == "qwen3_5":
+            from transformers.models.qwen3_5.modeling_qwen3_5 import Qwen3_5VisionModel
+            self.vision_tower = Qwen3_5VisionModel._from_config(config.vision_config)
+        elif config.backbone_family == "qwen3_vl":
+            self.vision_tower = AeroRealtimeSparseVisionModel._from_config(config.vision_config)
+        else:
+            raise ValueError(f"Unsupported stream backbone: {config.backbone_family}")
 
     @property
     def audio_tower_dtype(self) -> torch.dtype:
@@ -66,9 +59,57 @@ class AeroRealtimeCodecForConditionalGeneration(AeroRealtimeForConditionalGenera
         except StopIteration:
             return torch.float32
 
-    # ------------------------------------------------------------------
-    # Forward
-    # ------------------------------------------------------------------
+    def get_audio_features(self, input_features, audio_attention_mask=None):
+        states = self.audio_tower(input_features=input_features).last_hidden_state
+        lengths = None
+        if audio_attention_mask is not None:
+            lengths = (audio_attention_mask.sum(-1) // 2).clamp(min=1, max=states.shape[1])
+        return self.multi_modal_projector(states), lengths
+
+    def get_sparse_vision_features(self, pixel_values_videos, video_patch_positions,
+                                   video_frame_patch_counts, video_source_grid_hw):
+        if self.config.backbone_family == "qwen3_vl":
+            out = self.vision_tower(
+                pixel_values_videos,
+                video_patch_positions,
+                video_frame_patch_counts,
+                video_source_grid_hw,
+            )
+            return out.merged
+        if pixel_values_videos.numel() == 0:
+            return pixel_values_videos.new_zeros(
+                (0, self.config.hidden_size), dtype=self.lm_head.weight.dtype
+            )
+        tower = self.vision_tower
+        merge = tower.spatial_merge_size
+        hidden = tower.patch_embed(pixel_values_videos.reshape(pixel_values_videos.shape[0], -1))
+        pos_parts = []
+        rope_parts = []
+        cursor = 0
+        lengths = [0]
+        for count, hw in zip(video_frame_patch_counts.tolist(), video_source_grid_hw.tolist()):
+            count = int(count)
+            if not count:
+                continue
+            h, w = map(int, hw)
+            grid = torch.tensor([[1, h, w]], device=hidden.device)
+            coords = video_patch_positions[cursor:cursor + count, 1:]
+            order = (coords[:, 0] // merge * (w // merge) + coords[:, 1] // merge) * (merge * merge)
+            order += coords[:, 0] % merge * merge + coords[:, 1] % merge
+            pos_parts.append(tower.fast_pos_embed_interpolate(grid)[order])
+            rope_parts.append(tower.rot_pos_emb(grid)[order])
+            cursor += count
+            lengths.append(lengths[-1] + count)
+        hidden = hidden + torch.cat(pos_parts).to(hidden.dtype)
+        rope = torch.cat(rope_parts)
+        angles = torch.cat((rope, rope), dim=-1)
+        position_embeddings = (angles.cos(), angles.sin())
+        cu_seqlens = torch.tensor(lengths, device=hidden.device, dtype=torch.int32)
+        for block in tower.blocks:
+            hidden = block(hidden, cu_seqlens=cu_seqlens,
+                           position_embeddings=position_embeddings)
+        return tower.merger(hidden)
+
     def forward(
         self,
         input_ids: Optional[torch.LongTensor] = None,
@@ -81,7 +122,6 @@ class AeroRealtimeCodecForConditionalGeneration(AeroRealtimeForConditionalGenera
         audio_attention_mask: Optional[torch.Tensor] = None,
         pixel_values: Optional[torch.FloatTensor] = None,
         image_grid_thw: Optional[torch.LongTensor] = None,
-        # Sparse codec video inputs
         pixel_values_videos: Optional[torch.FloatTensor] = None,
         video_patch_positions: Optional[torch.LongTensor] = None,
         video_frame_patch_counts: Optional[torch.LongTensor] = None,
@@ -97,11 +137,9 @@ class AeroRealtimeCodecForConditionalGeneration(AeroRealtimeForConditionalGenera
 
         embed_ids = text_stream_ids if text_stream_ids is not None else input_ids
 
-        # 1. Text embeddings (realtime text stream where provided).
         if inputs_embeds is None:
             inputs_embeds = self.get_input_embeddings()(embed_ids)
 
-        # 2. Images (dense path unchanged; not used by codec video samples).
         if pixel_values is not None:
             image_features = self.get_vision_features(pixel_values, grid_thw=image_grid_thw)
             image_mask = input_ids == self.config.image_token_index
@@ -117,7 +155,6 @@ class AeroRealtimeCodecForConditionalGeneration(AeroRealtimeForConditionalGenera
                 image_features.to(inputs_embeds.dtype),
             )
 
-        # 3. Sparse video features.
         video_features = None
         if pixel_values_videos is not None:
             if self.config.require_explicit_position_ids and position_ids is None:
@@ -139,9 +176,6 @@ class AeroRealtimeCodecForConditionalGeneration(AeroRealtimeForConditionalGenera
                 video_source_grid_hw,
             )
 
-        # 4. Audio features (unchanged), except we cast the mel input to the
-        # model dtype: the feature extractor always emits float32 while the
-        # audio tower conv weights are bf16 under training autocast.
         audio_features = None
         audio_features_flat = None
         if input_features is not None:
@@ -154,7 +188,6 @@ class AeroRealtimeCodecForConditionalGeneration(AeroRealtimeForConditionalGenera
             else:
                 audio_features_flat = audio_features.reshape(-1, audio_features.shape[-1])
 
-        # 5a. Scatter sparse video features at video placeholders.
         if video_features is not None:
             video_mask = input_ids == self.config.video_token_index
             n_video_tokens = int(video_mask.sum().item())
@@ -169,7 +202,6 @@ class AeroRealtimeCodecForConditionalGeneration(AeroRealtimeForConditionalGenera
                 video_features.to(inputs_embeds.dtype),
             )
 
-        # 5b. Add audio features on audio placeholders (unchanged).
         if audio_features_flat is not None:
             audio_mask = input_ids == self.config.audio_token_index
             n_audio_tokens = int(audio_mask.sum().item())
@@ -186,7 +218,6 @@ class AeroRealtimeCodecForConditionalGeneration(AeroRealtimeForConditionalGenera
             )
             inputs_embeds = inputs_embeds_flat.reshape(inputs_embeds.shape)
 
-        # 6. Language model + LM head + loss (unchanged).
         outputs = self.language_model(
             attention_mask=attention_mask,
             position_ids=position_ids,

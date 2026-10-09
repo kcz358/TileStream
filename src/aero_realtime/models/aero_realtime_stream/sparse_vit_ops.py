@@ -148,9 +148,6 @@ def input_dispatch(
         torch.arange(recv_counts.numel(), device=device, dtype=recv_positions.dtype),
         recv_counts,
     )
-    from .flops import record_sparse_vision_work
-
-    record_sparse_vision_work(recv_counts.detach().cpu().tolist())
 
     context = {
         "group": group,
