@@ -66,6 +66,11 @@ class AeroRealtimeStreamForConditionalGeneration(AeroRealtimeForConditionalGener
             lengths = (audio_attention_mask.sum(-1) // 2).clamp(min=1, max=states.shape[1])
         return self.multi_modal_projector(states), lengths
 
+    @staticmethod
+    def _unpad_audio_features(audio_features, audio_output_lengths):
+        lengths = audio_output_lengths.tolist()
+        return torch.cat([feat[:length] for feat, length in zip(audio_features, lengths)], dim=0)
+
     def get_sparse_vision_features(self, pixel_values_videos, video_patch_positions,
                                    video_frame_patch_counts, video_source_grid_hw):
         if self.config.backbone_family == "qwen3_vl":

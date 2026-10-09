@@ -78,7 +78,7 @@ def aero_realtime_stream_lce_forward(
                 embed_ids, (0, pad_size), value=self.config.rt_pad_token_index
             )
             cu_seq_lens = torch.cat(
-                [cu_seq_lens, cu_seq_lens.new_tensor([cu_seq_lens[-1].item() + pad_size])]
+                [cu_seq_lens, cu_seq_lens[-1:] + pad_size]
             )
 
     if inputs_embeds is None:
@@ -165,9 +165,9 @@ def aero_realtime_stream_lce_forward(
     logits = None
 
     if labels_unpad is not None:
-        shift_cu_seq_lens = cu_seq_lens
+        shift_cu_seq_lens = cu_seq_lens.tolist()
         if sp_size > 1:
-            shift_cu_seq_lens = calculate_seq_len_per_rank(cu_seq_lens.tolist())
+            shift_cu_seq_lens = calculate_seq_len_per_rank(shift_cu_seq_lens)
         shift_hidden_states = []
         shift_labels = []
         for start, end in zip(shift_cu_seq_lens[:-1], shift_cu_seq_lens[1:]):

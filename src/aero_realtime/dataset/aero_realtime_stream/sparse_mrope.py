@@ -61,9 +61,9 @@ def build_sparse_mrope_position_ids(
     # Per-frame advance = full source grid extent divided by the merger.
     frame_extent = [max(int(h), int(w)) // int(block_size) for h, w in frame_grid_hw]
 
-    temporal = torch.zeros(L, dtype=torch.long)
-    height = torch.zeros(L, dtype=torch.long)
-    width = torch.zeros(L, dtype=torch.long)
+    temporal = [0] * L
+    height = [0] * L
+    width = [0] * L
 
     cursor = 0
     active_frame = None
@@ -89,4 +89,4 @@ def build_sparse_mrope_position_ids(
             width[i] = cursor
             cursor += 1
 
-    return torch.stack([temporal, height, width], dim=0)
+    return torch.tensor([temporal, height, width], dtype=torch.long)
