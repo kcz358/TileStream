@@ -24,11 +24,9 @@ metric_list:
 
 lmms_eval_specific_kwargs:
   default:
-    data_dir: null
+    archive_dir: null
+    judge: null
     sandbox:
-      model: dummy-omnimmi
-      # Proactive alerting media lives under the official `videos/` directory.
-      media_dir: videos
       proactive_interval: 1
 
 metadata:

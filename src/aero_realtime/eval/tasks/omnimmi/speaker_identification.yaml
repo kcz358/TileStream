@@ -24,12 +24,9 @@ metric_list:
 
 lmms_eval_specific_kwargs:
   default:
-    data_dir: null
-    sandbox:
-      model: dummy-omnimmi
-      # Speaker identification media lives under the official `videos/`
-      # directory and is queried at the released `timestamp`.
-      media_dir: videos
+    archive_dir: null
+    judge: null
+    sandbox: {}
 
 metadata:
   version: 0.0

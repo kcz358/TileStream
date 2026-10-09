@@ -24,12 +24,9 @@ metric_list:
 
 lmms_eval_specific_kwargs:
   default:
-    data_dir: null
-    sandbox:
-      model: dummy-omnimmi
-      # Multi-turn dependency reasoning media lives under the official `clips/`
-      # directory; each question names `<video stem>_<int(end)>.mp4`.
-      media_dir: clips
+    archive_dir: null
+    judge: null
+    sandbox: {}
 
 metadata:
   version: 0.0

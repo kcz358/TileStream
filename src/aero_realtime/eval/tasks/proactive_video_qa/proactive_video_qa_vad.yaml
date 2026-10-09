@@ -20,16 +20,18 @@ metric_list:
 
 lmms_eval_specific_kwargs:
   default:
-    # Extraction cache root for lazily unpacked videos and generated clips.
-    # Defaults to $HF_HOME/proactive_video_qa when null.
+    # Extraction cache root for lazily unpacked videos. Defaults to
+    # $HF_HOME/proactive_video_qa when null.
     data_dir: null
+    # Optional local directory of `<domain>/videos.zip` archives. When set,
+    # media is read from here instead of the pinned Hugging Face snapshot.
+    archive_dir: null
+    # Optional OpenAI-compatible judge backend. Without it, records are marked
+    # unjudged and PAUC reports zero judged videos rather than a floor value.
+    judge: null
     sandbox:
-      model: dummy-proactive-video-qa
-      archive_dir: null
-      cache_dir: null
       video_chunk_sec: 2
       frame_fps: 2
-      frame_resolution: 384
 
 metadata:
   version: 0.0

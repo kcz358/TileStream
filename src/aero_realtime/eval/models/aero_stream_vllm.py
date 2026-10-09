@@ -246,6 +246,7 @@ class AeroStreamModel:
             "limit_mm_per_prompt": {"video": limit, "audio": limit},
             "mm_processor_cache_gb": 0,
             "enable_mm_embeds": True,
+            "async_scheduling": False,
             "hf_overrides": partial(
                 _extend_rope_cache,
                 max_position_embeddings=config["mrope_max_position_embeddings"],
@@ -348,19 +349,14 @@ class AeroStreamModel:
             rate = self._rates.get(decision[0])
             if rate is not None:
                 body: list[int] = []
-                previous = decision
-                for _ in range(rate):
-                    yield StreamingInput(
-                        prompt=TokensPrompt(prompt_token_ids=previous),
-                        sampling_params=body_params,
-                    )
-                    generated = await feedback.get()
-                    if len(generated) != 1:
-                        raise RuntimeError(f"Expected one body token, got {generated}")
-                    if generated[0] == tokenizer.eos_token_id:
-                        break
-                    body.extend(generated)
-                    previous = generated
+                yield StreamingInput(
+                    prompt=TokensPrompt(prompt_token_ids=decision),
+                    sampling_params=body_params(rate),
+                )
+                generated = await feedback.get()
+                if tokenizer.eos_token_id in generated:
+                    generated = generated[: generated.index(tokenizer.eos_token_id)]
+                body.extend(generated[:rate])
                 window_tokens += body
                 window_tokens += [config.rt_fill_token_index] * (rate - len(body))
                 window_tokens.append(tokenizer.eos_token_id)
@@ -410,12 +406,14 @@ class AeroStreamModel:
             skip_clone=True,
             **self._sampling,
         )
-        body_params = SamplingParams(
-            max_tokens=1,
-            output_kind=RequestOutputKind.DELTA,
-            skip_clone=True,
-            **self._sampling,
-        )
+        def body_params(max_tokens: int) -> SamplingParams:
+            return SamplingParams(
+                max_tokens=max_tokens,
+                output_kind=RequestOutputKind.DELTA,
+                skip_clone=True,
+                **self._sampling,
+            )
+
         bar = progress(total=len(states), desc="stream")
         await asyncio.gather(
             *(

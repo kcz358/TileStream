@@ -1,55 +1,39 @@
 # coding=utf-8
-"""OmniMMI task and per-episode sandbox.
+"""OmniMMI task for the Aero stream runtime.
 
-Six released subtasks share one sandbox class selected by task name:
+Six released subtasks share one task class selected by task name. Every work
+unit is one dataset row streamed over the released full video (no clip
+post-processing):
 
-- AP (``action_prediction``) / SI (``speaker_identification``): one sample per
-  sandbox. The released question is injected at the official point in the video
-  and the first response is the prediction. A single request exposes only the
-  media prefix up to that point.
+- AP (``action_prediction``) / SI (``speaker_identification``): the released
+  question is injected at the official point in the video and the response at
+  that second is the prediction.
 - MD (``multiturn_dependency_reasoning``) / SG (``dynamic_state_grounding``):
-  one video episode per sandbox. The released per-question clips are walked in
-  order, each request exposing only the media prefix up to the question's
-  ``(s+e)/2`` injection point. MD substitutes the ``##ANSWER##`` placeholder
-  with the model's PRIOR answer; SG accumulates the prior question/answer
-  pseudo-conversation. Ground truth never enters a request.
-- PA (``proactive_alerting``): stream the video from the initial request and
-  record every non-empty proactive response time. The deterministic scorer
-  computes first-hit accuracy, prediction precision, and interval IoU exactly
-  as the released ``evaluate.py``.
-- PT (``proactive_turntaking``): present the released conversation near the end
-  of the video and test whether the model refrains from taking a turn. An
-  immediate response is failure; remaining silent is success.
+  one video episode streamed causally; every question is injected at its
+  ``(start+end)/2`` second (nudged to stay strictly increasing). MD substitutes
+  the ``##ANSWER##`` placeholder with the model's PRIOR answer; SG accumulates
+  the prior question/answer pseudo-conversation. Ground truth never enters the
+  stream.
+- PA (``proactive_alerting``): the video is streamed and the alert question is
+  polled every ``proactive_interval`` seconds; every non-empty, non-SILENT
+  response time is recorded.
+- PT (``proactive_turntaking``): the released conversation is injected near the
+  end of the video and the response at that second is recorded.
 
-The tested model never receives a ground-truth answer. Semantic judging for
-AP/SI/MD/SG, when configured, runs after all interaction in
-:class:`OmniMMIResultProcessor`; PA and PT scoring is deterministic and never
-enters a judge.
+Semantic judging for AP/SI/MD/SG runs inside ``process`` (distributed per rank
+like any result processing) when a judge backend is configured; PA and PT are
+scored deterministically.
 """
 
 from __future__ import annotations
 
 import ast
-import asyncio
-import copy
-import os
+import math
 from typing import Any
 
-from lmms_eval.api.task import ConfigurableMessagesTask
-from lmms_eval.utils import create_iterator
-from datasets import Dataset, DatasetDict
-
-from aero_realtime.eval.api.request import ModelRequest
-from aero_realtime.eval.api.response import ModelResponse
-from aero_realtime.eval.api.sandbox import (
-    BaseSandbox,
-    Sandbox,
-    SandboxResult,
-    SandboxSpec,
-    SandboxState,
-)
-from aero_realtime.eval.api.task import SandboxTask
-from aero_realtime.eval.runtime.result_processor import ProcessedSample, ResultProcessor
+from aero_realtime.eval.judge import JudgeClient, build_judge
+from aero_realtime.eval.models.aero_stream_vllm import StreamSample, StreamSampleOutput
+from aero_realtime.eval.task import Task
 from aero_realtime.eval.tasks.omnimmi.media import OmniMMIMedia
 
 OMNIMMI_QA_METRIC = "omnimmi_qa"
@@ -72,15 +56,6 @@ ANNOTATION_BY_KIND = {
     "si": "speaker_identification",
     "pa": "proactive_alerting",
     "pt": "proactive_turntaking",
-}
-
-MEDIA_DIR_BY_KIND = {
-    "ap": "videos",
-    "si": "videos",
-    "md": "clips",
-    "sg": "clips",
-    "pa": "videos",
-    "pt": "videos",
 }
 
 _MULTITURN_KINDS = frozenset({"md", "sg"})
@@ -121,38 +96,21 @@ JUDGE_PROMPT = (
 )
 
 
-def _default_cache_root() -> str:
-    hf_home = os.path.expanduser(os.getenv("HF_HOME", "~/.cache/huggingface"))
-    return os.path.join(hf_home, "omnimmi")
-
-
 def _parse_span(value: str) -> tuple[float, float]:
     """Parse a released ``"s -- e"`` timestamp into ``(start, end)`` seconds."""
     left, _, right = str(value).partition("--")
     return float(left.strip()), float(right.strip())
 
 
-def _video_stem(video: Any) -> str:
-    return str(video)[: -len(".mp4")] if str(video).endswith(".mp4") else str(video)
+def _final_second(duration: float) -> int:
+    return max(0, math.ceil(duration) - 1)
 
 
-def _clip_name(video: Any, end: float) -> str:
-    return f"{_video_stem(video)}_{int(end)}.mp4"
-
-
-class OmniMMITask(SandboxTask):
-    def __init__(self, config: dict[str, Any]) -> None:
-        task_config = dict(config)
-        task_config.pop("class", None)
-        super().__init__(config=task_config)
-        task_kwargs = dict(self.lmms_eval_specific_kwargs or {})
-        self._sandbox_config = dict(task_kwargs.pop("sandbox", {}))
-        self.lmms_eval_specific_kwargs = task_kwargs
+class OmniMMITask(Task):
+    def __init__(self, config: dict[str, Any] | None = None, **kwargs: Any) -> None:
+        super().__init__(config=config, **kwargs)
         self._media: OmniMMIMedia | None = None
-
-    @property
-    def sandbox_config(self) -> dict[str, Any]:
-        return dict(self._sandbox_config)
+        self._judge: JudgeClient | None = None
 
     @property
     def kind(self) -> str:
@@ -167,26 +125,22 @@ class OmniMMITask(SandboxTask):
         return ANNOTATION_BY_KIND[self.kind]
 
     @property
-    def media_dir(self) -> str:
-        return str(self._sandbox_config.get("media_dir") or MEDIA_DIR_BY_KIND[self.kind])
-
-    @property
     def media(self) -> OmniMMIMedia:
         if self._media is None:
-            cache_dir = (
-                self._sandbox_config.get("cache_dir")
-                or self.lmms_eval_specific_kwargs.get("data_dir")
-                or _default_cache_root()
-            )
-            media_root = self._sandbox_config.get("media_root") or self.lmms_eval_specific_kwargs.get(
-                "archive_dir"
-            )
-            self._media = OmniMMIMedia(cache_root=cache_dir, media_root=media_root)
+            media_root = self.lmms_eval_specific_kwargs.get("archive_dir")
+            self._media = OmniMMIMedia(media_root=media_root)
         return self._media
 
-    def _option(self, key: str, default: Any) -> Any:
-        value = self._sandbox_config.get(key)
-        return default if value is None else value
+    @property
+    def judge(self) -> JudgeClient | None:
+        if self._judge is None:
+            self._judge = build_judge(self.lmms_eval_specific_kwargs.get("judge"))
+        return self._judge
+
+    def close(self) -> None:
+        if self._judge is not None:
+            self._judge.close()
+            self._judge = None
 
     def download(self, dataset_kwargs: Any = None) -> None:
         """Load the released root annotation JSON for this subtask.
@@ -196,91 +150,201 @@ class OmniMMITask(SandboxTask):
         read directly from the pinned snapshot (or a media-root override)
         instead of going through ``load_dataset``.
         """
-        kwargs = dict(self.lmms_eval_specific_kwargs or {})
-        sandbox = dict(kwargs.get("sandbox") or {})
-        cache_dir = sandbox.get("cache_dir") or kwargs.get("data_dir") or _default_cache_root()
-        media_root = sandbox.get("media_root") or kwargs.get("archive_dir")
-        media = OmniMMIMedia(cache_root=cache_dir, media_root=media_root)
+        media_root = self.lmms_eval_specific_kwargs.get("archive_dir")
+        media = OmniMMIMedia(media_root=media_root)
         rows = media.load_annotations(self.annotation_name)
+        from datasets import Dataset, DatasetDict
+
         dataset = DatasetDict({"test": Dataset.from_list(rows)})
         self.dataset = dataset
         self.dataset_no_image = dataset
 
-    def configure_sandbox(
-        self,
-        *,
-        model: str | None = None,
-        data_dir: str | None = None,
-        archive_dir: str | None = None,
-    ) -> None:
-        if model is not None:
-            self._sandbox_config["model"] = model
-        if data_dir is not None:
-            self.lmms_eval_specific_kwargs["data_dir"] = data_dir
-            self._media = None
-        if archive_dir is not None:
-            self.lmms_eval_specific_kwargs["archive_dir"] = archive_dir
-            self._media = None
+    def _duration(self, doc: dict[str, Any]) -> float:
+        return self.media.video_length_seconds(self.media.video_path(str(doc["video"])))
 
-    def sandbox_specs(
-        self,
-        *,
-        rank: int = 0,
-        world_size: int = 1,
-        limit: int | None = None,
-        offset: int = 0,
-    ):
-        """Yield one sandbox per isolation unit.
+    def _query_margin_sec(self) -> float:
+        frame_fps = float(self.option("frame_fps", 1))
+        margin_frames = float(self.option("query_margin_frames", 5))
+        return margin_frames / frame_fps
 
-        SG and MD are multi-turn/state tasks; each released row already carries
-        the whole video episode's question list, so one row is one episode. AP,
-        SI, PA, and PT are independent tasks and use one sample per sandbox.
-        """
+    def build(self, unit_id: int, model) -> list[StreamSample]:
+        doc = self.docs[unit_id]
+        video_path = self.media.video_path(str(doc["video"]))
+        audio = model.load_audio(video_path)
+        codec = model.preprocess(video_path)
+        if self.kind in ("ap", "si"):
+            return [self._single_sample(doc, codec, audio, video_path)]
         if self.kind in _MULTITURN_KINDS:
-            split = self.config.test_split if self.has_test_docs() else self.config.validation_split
-            for doc_id in create_iterator(
-                range(len(self.dataset[split])), rank, world_size, limit, offset
-            ):
-                yield SandboxSpec(
-                    sandbox_id=f"{self.config.task}:{split}:episode{doc_id}",
-                    doc_id=doc_id,
-                    split=split,
+            return [self._multiturn_sample(doc, codec, audio)]
+        if self.kind == "pa":
+            return [self._proactive_alerting_sample(doc, codec, audio, video_path)]
+        return [self._proactive_turntaking_sample(doc, codec, audio, video_path)]
+
+    def _single_sample(self, doc, codec, audio, video_path: str) -> StreamSample:
+        if self.kind == "ap":
+            query_time = max(0.0, self._duration(doc) - self._query_margin_sec())
+            question = str(doc["question"])
+            vocab = doc.get("vocab") or []
+            text = f"{question}, Please select the next step from the provided vocabulary list: {vocab}."
+        else:
+            query_time = float(doc["timestamp"])
+            text = str(doc["question"])
+        start = int(min(query_time, _final_second(self._duration(doc))))
+
+        def text_at(second: int, texts: dict[int, str]) -> str:
+            return text if second == start else ""
+
+        return StreamSample(
+            codec=codec,
+            audio=audio,
+            text_at=text_at,
+            total_windows=start + 1,
+            start_second=start,
+        )
+
+    def _multiturn_sample(self, doc, codec, audio) -> StreamSample:
+        qas = list(doc.get("qa") or [])
+        seconds: list[int] = []
+        previous = -1
+        for qa in qas:
+            start, end = _parse_span(qa["timestamp"])
+            second = max(int((start + end) / 2), previous + 1)
+            seconds.append(second)
+            previous = second
+
+        def text_at(second: int, texts: dict[int, str]) -> str:
+            if second not in seconds:
+                return ""
+            index = seconds.index(second)
+            qa = qas[index]
+            if self.kind == "md":
+                question = str(qa["question"])
+                if index != 0 and "##ANSWER##" in question:
+                    question = question.replace("##ANSWER##", texts.get(seconds[index - 1], ""))
+                return question
+            context = ""
+            for prior in range(index):
+                context += (
+                    f"user\n{qas[prior]['question']}\n"
+                    f"assistant\n{texts.get(seconds[prior], '')}\n"
                 )
-            return
-        yield from super().sandbox_specs(rank=rank, world_size=world_size, limit=limit, offset=offset)
+            return f"{context}user\n{qa['question']}\nassistant\n"
 
-    def create_sandbox(self, spec: SandboxSpec) -> Sandbox:
-        model = self._sandbox_config.get("model")
-        if not model:
-            raise ValueError("OmniMMITask requires sandbox.model")
-        return OmniMMISandbox(self, spec, model)
+        last = seconds[-1] if seconds else 0
+        return StreamSample(
+            codec=codec,
+            audio=audio,
+            text_at=text_at,
+            total_windows=last + 1,
+            start_second=seconds[0] if seconds else 0,
+        )
 
-    def process_sandbox_result(self, spec: SandboxSpec, result: SandboxResult) -> dict[str, Any]:
-        kind = self.kind
-        if kind == "pa":
-            return {OMNIMMI_PA_METRIC: self._proactive_alerting_record(spec, result)}
-        if kind == "pt":
-            return {OMNIMMI_PT_METRIC: self._proactive_turntaking_record(spec, result)}
-        if kind in _MULTITURN_KINDS:
-            return {OMNIMMI_QA_METRIC: self._multiturn_records(spec, result)}
-        return {OMNIMMI_QA_METRIC: self._single_qa_record(spec, result)}
+    def _proactive_alerting_sample(self, doc, codec, audio, video_path: str) -> StreamSample:
+        duration = self._duration(doc)
+        interval = int(self.option("proactive_interval", 1))
+        final = _final_second(duration)
+        question = str(doc["question"])
+        text = PROACTIVE_ALERT_TEMPLATE.format(question=question)
+        state: dict[str, Any] = {"pred": []}
+        poll = set(range(interval, final + 1, interval))
 
-    def _single_qa_record(self, spec: SandboxSpec, result: SandboxResult) -> dict[str, Any]:
-        doc = self.dataset[spec.split][spec.doc_id]
-        return {
+        def text_at(second: int, texts: dict[int, str]) -> str:
+            return text if second in poll else ""
+
+        def done_at(second: int, texts: dict[int, str]) -> bool:
+            if second in poll:
+                response = str(texts.get(second, "")).strip()
+                if response and response.upper() != "SILENT":
+                    state["pred"].append(float(second))
+            return second >= final
+
+        return StreamSample(
+            codec=codec,
+            audio=audio,
+            text_at=text_at,
+            total_windows=final + 1,
+            start_second=0,
+            done_at=done_at,
+            payload=state,
+        )
+
+    def _proactive_turntaking_sample(self, doc, codec, audio, video_path: str) -> StreamSample:
+        duration = self._duration(doc)
+        start = int(max(0.0, duration - self._query_margin_sec()))
+        start = min(start, _final_second(duration))
+        query = ""
+        for turn in doc.get("conversation") or []:
+            for key, value in turn.items():
+                query += f"{key}\n{value}\n"
+
+        def text_at(second: int, texts: dict[int, str]) -> str:
+            return query if second == start else ""
+
+        return StreamSample(
+            codec=codec,
+            audio=audio,
+            text_at=text_at,
+            total_windows=start + 1,
+            start_second=start,
+        )
+
+    def process(self, unit_id: int, outputs: list[StreamSampleOutput]) -> list[dict[str, Any]]:
+        doc = self.docs[unit_id]
+        output = outputs[0] if outputs else None
+        if self.kind == "pa":
+            pred = list(output.payload.get("pred", [])) if output else []
+            record = {
+                "kind": "pa",
+                "video": doc.get("video"),
+                "question": str(doc.get("question", "")),
+                "answer": [float(value) for value in (doc.get("answer") or [])],
+                "pred": pred,
+            }
+            return [{OMNIMMI_PA_METRIC: record}]
+        if self.kind == "pt":
+            pred = self._text_at_start(doc, output) if output else ""
+            record = {
+                "kind": "pt",
+                "video": doc.get("video"),
+                "conversation": list(doc.get("conversation") or []),
+                "pred": pred,
+            }
+            return [{OMNIMMI_PT_METRIC: record}]
+        if self.kind in _MULTITURN_KINDS:
+            return [{OMNIMMI_QA_METRIC: self._multiturn_record(doc, output)}]
+        return [{OMNIMMI_QA_METRIC: self._single_qa_record(doc, output)}]
+
+    def _text_at_start(self, doc: dict[str, Any], output: StreamSampleOutput) -> str:
+        if not output.texts:
+            return ""
+        duration = self._duration(doc)
+        start = min(int(max(0.0, duration - self._query_margin_sec())), _final_second(duration))
+        return output.texts.get(start, "")
+
+    def _single_qa_record(self, doc: dict[str, Any], output: StreamSampleOutput | None) -> dict[str, Any]:
+        pred = ""
+        if output is not None:
+            if self.kind == "ap":
+                pred = output.texts[max(output.texts)] if output.texts else ""
+            else:
+                start = int(float(doc["timestamp"]))
+                pred = output.texts.get(start, "")
+        record = {
             "kind": self.kind,
             "video": doc.get("video"),
             "question": str(doc.get("question", "")),
             "answer": str(doc.get("answer", "")),
             "vocab": list(doc.get("vocab") or []),
             "timestamp": doc.get("timestamp"),
-            "pred": str(result.output or ""),
+            "pred": str(pred).strip(),
             "judged": False,
             "judge_score": None,
             "judge_raw": "",
         }
+        self._judge_single(record)
+        return record
 
-    def _multiturn_records(self, spec: SandboxSpec, result: SandboxResult) -> dict[str, Any]:
+    def _multiturn_record(self, doc: dict[str, Any], output: StreamSampleOutput | None) -> dict[str, Any]:
         """Return one episode record containing every judged QA turn.
 
         MD and SG are scored per episode by the released ``evaluate.py``
@@ -288,287 +352,70 @@ class OmniMMITask(SandboxTask):
         then the episode counts as correct only when every turn is "yes". A
         single record keeps the episode's turns together for that aggregation.
         """
-        doc = self.dataset[spec.split][spec.doc_id]
-        preds = list(result.output or [])
+        qas = list(doc.get("qa") or [])
+        texts = output.texts if output is not None else {}
+        seconds: list[int] = []
+        previous = -1
+        for qa in qas:
+            start, end = _parse_span(qa["timestamp"])
+            second = max(int((start + end) / 2), previous + 1)
+            seconds.append(second)
+            previous = second
         turns: list[dict[str, Any]] = []
-        for index, qa in enumerate(doc.get("qa") or []):
+        for index, qa in enumerate(qas):
             turns.append(
                 {
                     "question": str(qa.get("question", "")),
                     "answer": str(qa.get("answer", "")),
                     "timestamp": qa.get("timestamp"),
-                    "pred": str(preds[index]) if index < len(preds) else "",
+                    "pred": str(texts.get(seconds[index], "")).strip(),
                     "judged": False,
                     "judge_score": None,
                     "judge_raw": "",
                 }
             )
-        return {
+        record = {
             "kind": self.kind,
             "video": doc.get("video"),
             "episode": True,
             "qa": turns,
         }
+        self._judge_episode(record)
+        return record
 
-    def _proactive_alerting_record(self, spec: SandboxSpec, result: SandboxResult) -> dict[str, Any]:
-        doc = self.dataset[spec.split][spec.doc_id]
-        output = result.output or {}
-        return {
-            "kind": "pa",
-            "video": doc.get("video"),
-            "question": str(doc.get("question", "")),
-            "answer": [float(value) for value in (doc.get("answer") or [])],
-            "pred": [float(value) for value in (output.get("pred") or [])],
-        }
-
-    def _proactive_turntaking_record(self, spec: SandboxSpec, result: SandboxResult) -> dict[str, Any]:
-        doc = self.dataset[spec.split][spec.doc_id]
-        output = result.output or {}
-        return {
-            "kind": "pt",
-            "video": doc.get("video"),
-            "conversation": list(doc.get("conversation") or []),
-            "pred": str(output.get("pred", "")),
-        }
-
-
-class OmniMMISandbox(BaseSandbox):
-    def __init__(self, task: OmniMMITask, spec: SandboxSpec, model: str) -> None:
-        super().__init__(spec)
-        self._task = task
-        self._model = model
-        self.kind = task.kind
-        self._doc: dict[str, Any] = {}
-        self._preds: list[str] = []
-        self._qa_index = 0
-        self._single_pred = ""
-        self._single_done = False
-
-        self._stream_time = 0.0
-        self._stream_end = 0.0
-        self._stream_started = False
-        self._stream_source: str | None = None
-        self._stream_times: list[float] = []
-        self._prefix_end = 0
-        self._prefix_path: str | dict[str, Any] | None = None
-
-    def _prepare(self) -> None:
-        self._doc = self._task.dataset[self.spec.split][self.spec.doc_id]
-
-    def _generation(self) -> dict[str, Any]:
-        return copy.deepcopy(self._task.config.generation_kwargs or {})
-
-    def _source(self, filename: str) -> str:
-        return self._task.media.source_path(self._task.media_dir, filename)
-
-    def _clip(self, source: str, start: float, end: float) -> dict[str, Any]:
-        return {"url": source, "video_start": int(start), "video_end": max(int(start) + 1, int(end))}
-
-    def _duration(self, source: str) -> float:
-        return self._task.media.video_length_seconds(source)
-
-    def _query_margin_sec(self) -> float:
-        frame_fps = float(self._task._option("frame_fps", 1))
-        margin_frames = float(self._task._option("query_margin_frames", 5))
-        return margin_frames / frame_fps
-
-    def _conversation_query(self) -> str:
-        query = ""
-        for turn in self._doc.get("conversation") or []:
-            for key, value in turn.items():
-                query += f"{key}\n{value}\n"
-        return query
-
-    def _request(self, clip: str | dict[str, Any] | None, text: str, *, suffix: str) -> ModelRequest:
-        visuals = [clip] if clip else []
-        messages = ConfigurableMessagesTask._build_user_turn(visuals, text)
-        return ModelRequest(
-            request_id=f"{self.sandbox_id}:{suffix}",
-            sandbox_id=self.sandbox_id,
-            model=self._model,
-            payload={"messages": messages},
-            generation=self._generation(),
-            capability="chat",
-            metadata={"kind": self.kind},
-        )
-
-    def _next_request(self) -> ModelRequest | None:
-        if self.kind in ("ap", "si"):
-            return self._single_request()
-        if self.kind in _MULTITURN_KINDS:
-            return self._multiturn_request()
-        if self.kind == "pa":
-            return self._proactive_alerting_request()
-        return self._proactive_turntaking_request()
-
-    def _single_request(self) -> ModelRequest | None:
-        if self._single_done:
-            return None
-        source = self._source(str(self._doc["video"]))
-        if self.kind == "ap":
-            duration = self._duration(source)
-            query_time = max(0.0, duration - self._query_margin_sec())
-            question = str(self._doc["question"])
-            vocab = self._doc.get("vocab") or []
-            text = (
-                f"{question}, Please select the next step from the provided "
-                f"vocabulary list: {vocab}."
-            )
-        else:
-            query_time = float(self._doc["timestamp"])
-            text = str(self._doc["question"])
-        clip = self._clip(source, 0, query_time)
-        return self._request(clip, text, suffix="0")
-
-    def _multiturn_request(self) -> ModelRequest | None:
-        qas = list(self._doc.get("qa") or [])
-        if self._qa_index >= len(qas):
-            return None
-        qa = qas[self._qa_index]
-        start, end = _parse_span(qa["timestamp"])
-        query_time = (start + end) / 2
-        if self.kind == "md":
-            question = str(qa["question"])
-            if self._qa_index != 0 and "##ANSWER##" in question:
-                prior = self._preds[self._qa_index - 1] if self._qa_index - 1 < len(self._preds) else ""
-                question = question.replace("##ANSWER##", prior)
-            text = question
-        else:
-            text = ""
-            for index in range(self._qa_index):
-                prior = self._preds[index] if index < len(self._preds) else ""
-                text += f"user\n{qas[index]['question']}\nassistant\n{prior}\n"
-            text += f"user\n{qa['question']}\nassistant\n"
-        source = self._source(_clip_name(self._doc["video"], end))
-        clip = self._clip(source, 0, query_time)
-        return self._request(clip, text, suffix=f"qa{self._qa_index}")
-
-    def _proactive_alerting_request(self) -> ModelRequest | None:
-        if self._stream_source is None:
-            self._stream_source = self._source(str(self._doc["video"]))
-        if not self._stream_started:
-            duration = self._duration(self._stream_source)
-            interval = float(self._task._option("proactive_interval", 1))
-            self._stream_end = duration
-            self._stream_time = min(interval, duration) if duration > 0 else 0.0
-            self._stream_started = True
-        start = int(self._prefix_end)
-        end = int(self._stream_time)
-        if end <= start:
-            end = start + 1
-        self._prefix_end = end
-        self._prefix_path = {"url": self._stream_source, "video_start": 0, "video_end": end}
-        text = PROACTIVE_ALERT_TEMPLATE.format(question=self._doc["question"])
-        return self._request(self._prefix_path, text, suffix=f"pa{int(self._stream_time)}")
-
-    def _proactive_turntaking_request(self) -> ModelRequest | None:
-        if self._single_done:
-            return None
-        source = self._source(str(self._doc["video"]))
-        duration = self._duration(source)
-        query_time = max(0.0, duration - self._query_margin_sec())
-        clip = self._clip(source, 0, query_time)
-        return self._request(clip, self._conversation_query(), suffix="pt")
-
-    def _apply_response(self, response: ModelResponse) -> None:
-        if response.error is not None:
-            self._state = SandboxState.FAILED
+    def _judge_single(self, record: dict[str, Any]) -> None:
+        if self.judge is None:
             return
-        text = str(response.output or "")
-        if self.kind in ("ap", "si"):
-            self._single_pred = text.strip()
-            self._single_done = True
-        elif self.kind in _MULTITURN_KINDS:
-            self._preds.append(text.strip())
-            self._qa_index += 1
-        elif self.kind == "pa":
-            self._apply_proactive_alerting(text)
-        else:
-            self._single_pred = text
-            self._single_done = True
-
-    def _apply_proactive_alerting(self, text: str) -> None:
-        stripped = text.strip()
-        if stripped and stripped.upper() != "SILENT":
-            self._stream_times.append(self._stream_time)
-        interval = float(self._task._option("proactive_interval", 1))
-        self._stream_time += interval
-
-    def _done(self) -> bool:
-        if self.kind in ("ap", "si", "pt"):
-            return self._single_done
-        if self.kind in _MULTITURN_KINDS:
-            return self._qa_index >= len(self._doc.get("qa") or [])
-        return self._stream_started and self._stream_time > self._stream_end
-
-    def _result(self) -> SandboxResult:
-        if self.kind == "pa":
-            output: Any = {"pred": list(self._stream_times)}
-        elif self.kind == "pt":
-            output = {"pred": self._single_pred}
-        elif self.kind in _MULTITURN_KINDS:
-            output = list(self._preds)
-        else:
-            output = self._single_pred
-        return SandboxResult(
-            output=output,
-            error=None,
-            metadata={"kind": self.kind},
-            state=self._state,
+        raw = self.judge.chat(
+            JUDGE_PROMPT.format(
+                question=record.get("question", ""),
+                answer=record.get("answer", ""),
+                pred=record.get("pred", ""),
+            ),
+            system=JUDGE_INSTRUCTION,
         )
+        self._apply_judge(record, raw)
 
+    def _judge_episode(self, record: dict[str, Any]) -> None:
+        if self.judge is None:
+            return
+        for turn in record.get("qa") or []:
+            raw = self.judge.chat(
+                JUDGE_PROMPT.format(
+                    question=turn.get("question", ""),
+                    answer=turn.get("answer", ""),
+                    pred=turn.get("pred", ""),
+                ),
+                system=JUDGE_INSTRUCTION,
+            )
+            self._apply_judge(turn, raw)
 
-class OmniMMIResultProcessor(ResultProcessor):
-    """Optional semantic judge for AP/SI/MD/SG records.
-
-    PA and PT are scored deterministically and are never judged. Without a
-    ``judge_client`` this is a pass-through; unjudged QA records are excluded
-    from the accuracy denominator rather than scored as zero. With a judge
-    backend, each AP/SI question or each MD/SG episode turn gains the official
-    yes/no ``judge_score`` (1.0/0.0) and an integer ``judge_score_value``.
-    """
-
-    async def process(self, samples: list[ProcessedSample]) -> list[dict[str, Any]]:
-        payloads: list[dict[str, Any]] = []
-        for sample in samples:
-            metrics = dict(sample.metrics or {})
-            record = metrics.get(OMNIMMI_QA_METRIC)
-            if record is not None and self.judge_client is not None:
-                metrics[OMNIMMI_QA_METRIC] = await self._judge_record(record)
-            payloads.append(metrics)
-        return payloads
-
-    async def _judge_record(self, record: dict[str, Any]) -> dict[str, Any]:
-        if record.get("episode"):
-            record["qa"] = [await self._judge(turn) for turn in record.get("qa") or []]
-            return record
-        return await self._judge(record)
-
-    async def _judge(self, record: dict[str, Any]) -> dict[str, Any]:
-        prompt = JUDGE_PROMPT.format(
-            question=record.get("question", ""),
-            answer=record.get("answer", ""),
-            pred=record.get("pred", ""),
-        )
-        request = ModelRequest(
-            request_id=f"judge:{record.get('video')}",
-            sandbox_id="omnimmi-judge",
-            model="",
-            payload={
-                "messages": [
-                    {"role": "system", "content": JUDGE_INSTRUCTION},
-                    {"role": "user", "content": prompt},
-                ]
-            },
-            generation={"temperature": 0, "max_tokens": 64},
-            capability="chat",
-        )
-        response = self.judge_client.execute(request)
-        if response.error is not None or response.output is None:
+    @staticmethod
+    def _apply_judge(record: dict[str, Any], raw: str | None) -> None:
+        if raw is None:
             record["judge_raw"] = ""
-            record["judge_error"] = response.error
-            return record
-        raw = str(response.output)
+            record["judge_error"] = "judge_unavailable"
+            return
         record["judge_raw"] = raw
         try:
             parsed = ast.literal_eval(raw)
@@ -576,11 +423,10 @@ class OmniMMIResultProcessor(ResultProcessor):
             value = int(float(parsed["score"]))
         except (ValueError, SyntaxError, KeyError, TypeError):
             record["judge_error"] = "unparsable_judge_response"
-            return record
+            return
         record["judged"] = True
         record["judge_score"] = 1.0 if "yes" in verdict else 0.0
         record["judge_score_value"] = value
-        return record
 
 
 def _flatten(items: list[Any]) -> list[dict[str, Any]]:
@@ -708,12 +554,9 @@ def omnimmi_process_results(doc: dict[str, Any], results: Any) -> dict[str, Any]
 
 __all__ = [
     "KIND_BY_TASK",
-    "MEDIA_DIR_BY_KIND",
     "OMNIMMI_PA_METRIC",
     "OMNIMMI_PT_METRIC",
     "OMNIMMI_QA_METRIC",
-    "OmniMMIResultProcessor",
-    "OmniMMISandbox",
     "OmniMMITask",
     "omnimmi_doc_to_target",
     "omnimmi_doc_to_text",

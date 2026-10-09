@@ -267,5 +267,8 @@ class Task(ConfigurableTask):
         """Return the YAML metric aggregations resolved by LMMs-Eval."""
         return dict(self._aggregation_list)
 
+    def close(self) -> None:
+        """Release task-owned resources (e.g. a judge client). No-op by default."""
+
 
 __all__ = ["Task", "UnitResults"]

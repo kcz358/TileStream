@@ -16,6 +16,7 @@ Example:
 
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 
 from accelerate import init_empty_weights
@@ -69,4 +70,8 @@ class AeroRealtimeCodecMerger(FSDP2Merger):
         processor.save_pretrained(output_path)
         config.save_pretrained(output_path)
         model.save_pretrained(output_path)
+        for extra_file in ["processor_config.json"]:
+            src = checkpoint_path / extra_file
+            if src.exists():
+                shutil.copy2(src, output_path / extra_file)
         return output_path

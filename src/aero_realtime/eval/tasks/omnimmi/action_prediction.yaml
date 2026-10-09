@@ -24,13 +24,13 @@ metric_list:
 
 lmms_eval_specific_kwargs:
   default:
-    # Extraction cache root for generated clips; defaults to
-    # $HF_HOME/omnimmi when null.
-    data_dir: null
+    # Optional local directory containing the released `videos/` subdirectory.
+    # When set, media is read from here instead of the pinned HF snapshot.
+    archive_dir: null
+    # Optional OpenAI-compatible judge backend. Without it, AP/SI records are
+    # marked unjudged and excluded from the aggregate accuracy.
+    judge: null
     sandbox:
-      model: dummy-omnimmi
-      # Action prediction media lives under the official `videos/` directory.
-      media_dir: videos
       frame_fps: 1
       query_margin_frames: 5
 

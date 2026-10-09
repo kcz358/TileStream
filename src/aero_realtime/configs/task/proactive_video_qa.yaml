@@ -7,17 +7,4 @@ names:
 group: proactive_video_qa
 limit: null
 offset: 0
-sandbox:
-  # Extraction cache root for lazily unpacked videos and generated clips.
-  # Defaults to $HF_HOME/proactive_video_qa when null.
-  data_dir: null
-  # Optional local directory of `<domain>/videos.zip` archives. When set, media
-  # is read from here instead of the pinned Hugging Face snapshot.
-  archive_dir: null
-generation_kwargs: {}
-
-# Post-sandbox result processor builds official judge work items and computes
-# PAUC. Without a judge backend, PAUC reports zero judged videos.
-result_processor:
-  factory: aero_realtime.eval.tasks.proactive_video_qa.sandbox.ProactiveVideoQAResultProcessor
-  args: {}
+batch_size: null

@@ -147,22 +147,25 @@ def run_task(
 
     records: list[dict[str, Any]] = []
     samples: list[dict[str, Any]] = []
-    for unit_id, outputs in task.evaluate(
-        model,
-        unit_ids,
-        batch_size=batch_size,
-        prefetch_factor=prefetch_factor,
-        num_workers=num_workers,
-    ):
-        try:
-            unit_records = task.process(unit_id, outputs)
-        except Exception as exc:  # noqa: BLE001 - recorded, not fatal
-            report.errors.append(f"{unit_id}: {type(exc).__name__}: {exc}")
-            continue
-        records.extend(unit_records)
-        report.completed += 1
-        if log_samples:
-            samples.extend(task.logged_samples(unit_id, unit_records))
+    try:
+        for unit_id, outputs in task.evaluate(
+            model,
+            unit_ids,
+            batch_size=batch_size,
+            prefetch_factor=prefetch_factor,
+            num_workers=num_workers,
+        ):
+            try:
+                unit_records = task.process(unit_id, outputs)
+            except Exception as exc:  # noqa: BLE001 - recorded, not fatal
+                report.errors.append(f"{unit_id}: {type(exc).__name__}: {exc}")
+                continue
+            records.extend(unit_records)
+            report.completed += 1
+            if log_samples:
+                samples.extend(task.logged_samples(unit_id, unit_records))
+    finally:
+        task.close()
 
     if log_samples:
         _write_samples(task_name, samples, dist, output_dir, datetime_str or "samples")

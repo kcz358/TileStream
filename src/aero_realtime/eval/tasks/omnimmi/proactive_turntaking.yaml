@@ -24,12 +24,9 @@ metric_list:
 
 lmms_eval_specific_kwargs:
   default:
-    data_dir: null
+    archive_dir: null
+    judge: null
     sandbox:
-      model: dummy-omnimmi
-      # Proactive turn-taking media lives under the official `videos/`
-      # directory; the conversation is injected near the end of the video.
-      media_dir: videos
       frame_fps: 1
       query_margin_frames: 5
 
