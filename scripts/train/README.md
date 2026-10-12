@@ -33,6 +33,13 @@ bash scripts/train/launch.sh stage2
 
 Set `NGPUS` to override the default of 8.
 
+Logs are grouped under `logs/<trainer_args.run_name>_<YYYYMMDD_HHMMSS>/`,
+including command-line overrides of `trainer_args.run_name`. Each node writes
+to `world_size_<total_ranks>/node_rank_<node_index>/`, with `launcher.log` and
+torchrun's per-rank `stdout.log`/`stderr.log` files. Only global rank 0 is shown
+in the console. For multi-node runs, set the same `RUN_TIMESTAMP` on every node
+to group their logs under the same run directory.
+
 ## Aero Realtime Codec (debug)
 
 The codec pipeline replaces dense video frames with codec-selected sparse

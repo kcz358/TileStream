@@ -22,7 +22,6 @@ from dataclasses import dataclass
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 import torch
-import torch.distributed as dist
 from torch.utils.data import get_worker_info
 
 from lmms_engine.datasets.iterable.aero_realtime_iterable_dataset import (
@@ -76,9 +75,7 @@ class AeroRealtimeStreamIterableDataset(AeroRealtimeIterableDataset):
         if self.config.shuffle:
             random.Random(self.config.data_seed).shuffle(indices)
 
-        rank = dist.get_rank() if dist.is_initialized() else 0
-        world_size = dist.get_world_size() if dist.is_initialized() else 1
-        indices = indices[rank::world_size]
+        indices = indices[self.rank::self.world_size]
 
         worker_info = get_worker_info()
         if worker_info is not None:
@@ -162,9 +159,6 @@ class AeroRealtimeStreamIterableDataset(AeroRealtimeIterableDataset):
         return AeroRealtimeStreamCollator(self.processor)
 
     def _process_on_the_fly(self, row: Dict[str, Any], data_folder: str) -> Dict[str, Any]:
-        import numpy as np
-        from codec_video_prep import run_preinfer_memory
-
         messages, messages_json = _messages(row)
         video_url, clip_start, clip_end = _video_request(messages, row.get("duration"))
         video_path = video_url if os.path.isabs(video_url) else os.path.join(data_folder or "", video_url)
@@ -173,26 +167,7 @@ class AeroRealtimeStreamIterableDataset(AeroRealtimeIterableDataset):
             or row.get("duration")
             or 0.0
         )
-        codec = _codec_args(self.codec_config, duration)
-        try:
-            result = run_preinfer_memory(video_path, **codec)
-        except RuntimeError:
-            result = run_preinfer_memory(video_path, **{**codec, "disable_target_only": True})
-
-        hb, wb = (int(x) for x in result.summary["hb_wb"])
-        fps = float(result.summary.get("fps") or 0.0)
-        frame_ids = result.frame_ids.tolist()
-        sparse = _restore_sparse_frames(
-            canvases=np.asarray(result.canvases_rgb).transpose(0, 3, 1, 2),
-            src_positions=result.src_patch_positions,
-            frame_ids=frame_ids,
-            frame_pts=_frame_pts_from_ids(frame_ids, fps),
-            grid_hw=[(hb, wb)] * len(frame_ids),
-            gop_ids=[0] * len(frame_ids),
-            images_per_group=int(codec["images_per_group"]),
-            patch_size=int(codec["patch"]),
-            block_size=int(codec["block_size"]),
-        )
+        sparse = preprocess_video(video_path, self.codec_config, duration)
         sparse = _slice_sparse_video(sparse, clip_start, clip_end)
         sampling_rate = int(self.processor.sampling_rate)
         clip_duration = clip_end - clip_start if clip_end is not None else None
@@ -316,6 +291,45 @@ def _codec_args(config: Dict[str, Any], duration: float) -> Dict[str, Any]:
         "thread_count": int(config.get("thread_count", 1)),
         "decode_backend": str(config.get("decode_backend", "cv_reader_pixels")),
     }
+
+
+def preprocess_video(video_path: str, config: Dict[str, Any], duration: float):
+    import numpy as np
+    from codec_video_prep import run_preinfer_memory
+
+    codec = _codec_args(config, duration)
+    try:
+        result = run_preinfer_memory(video_path, **codec)
+    except RuntimeError:
+        result = run_preinfer_memory(video_path, **{**codec, "disable_target_only": True})
+
+    grid_h, grid_w = (int(value) for value in result.summary["hb_wb"])
+    frame_ids = [int(value) for value in result.frame_ids.tolist()]
+    group_specs = result.summary.get("group_specs") or []
+    gop_ids = [None] * len(frame_ids)
+    for group_idx, group in enumerate(group_specs):
+        start, end = int(group["start"]), int(group["end"])
+        gop_id = int(group.get("group_idx", group_idx))
+        if start < 0 or end > len(gop_ids) or start >= end:
+            raise ValueError(f"invalid codec GOP frame range: {(start, end)}")
+        for frame_index in range(start, end):
+            if gop_ids[frame_index] is not None:
+                raise ValueError(f"overlapping codec GOP range at frame {frame_index}")
+            gop_ids[frame_index] = gop_id
+    if any(gop_id is None for gop_id in gop_ids):
+        raise ValueError("codec result is missing GOP metadata for sampled frames")
+
+    return _restore_sparse_frames(
+        canvases=np.asarray(result.canvases_rgb).transpose(0, 3, 1, 2),
+        src_positions=result.src_patch_positions,
+        frame_ids=frame_ids,
+        frame_pts=_frame_pts_from_ids(frame_ids, float(result.summary.get("fps") or 0.0)),
+        grid_hw=[(grid_h, grid_w)] * len(frame_ids),
+        gop_ids=gop_ids,
+        images_per_group=int(codec["images_per_group"]),
+        patch_size=int(codec["patch"]),
+        block_size=int(codec["block_size"]),
+    )
 
 
 def _slice_sparse_video(sparse, clip_start: float, clip_end: Optional[float]):

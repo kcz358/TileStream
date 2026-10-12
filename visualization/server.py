@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import base64
 import json
-import math
 import os
 import subprocess
 import sys
@@ -35,15 +34,31 @@ for _p in (
     _REPO_ROOT,
     os.path.join(_REPO_ROOT, "src"),
     os.path.join(_REPO_ROOT, "scripts", "data"),
-    os.path.join(_REPO_ROOT, "scripts", "data", "streaming_qa"),
 ):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-import llava_video as LV  # noqa: E402  (sets its own sys.path on import)
-
 DEFAULT_STREAM_CKPT = "/sn-post/kckczhang/checkpoints/aero-realtime-stream-qwen3-vl-8B-init"
 DEFAULT_DATA_ROOT = "/sn-post/kckczhang/data/LLaVA-Video-178K"
+DEFAULT_CODEC_CONFIG = {
+    "frame_sampling_mode": "fps",
+    "sample_fps": 30,
+    "sample_fps_by_duration": [
+        {"max_duration_sec": 120, "sample_fps": 30},
+        {"max_duration_sec": 540, "sample_fps": 8},
+        {"max_duration_sec": 1800, "sample_fps": 2},
+        {"sample_fps": 1},
+    ],
+    "grouping_mode": "fixed",
+    "group_size": 32,
+    "images_per_group": 2,
+    "patch_size": 16,
+    "block_size": 2,
+    "max_pixels": 360448,
+    "avoid_keyframes": False,
+    "thread_count": 1,
+    "decode_backend": "cv_reader_pixels",
+}
 
 _TABLE_CACHE: dict = {}
 _PROC_CACHE: dict = {}
@@ -146,32 +161,90 @@ def _formatted_messages(messages: list) -> list:
 # --- processor / sample building ------------------------------------------
 
 
-def _get_processor(model_type: str, processor_name: str):
-    key = (model_type, processor_name)
+def _parse_codec_config(value) -> dict:
+    if value is None or value == {} or (isinstance(value, str) and not value.strip()):
+        return dict(DEFAULT_CODEC_CONFIG)
+    if isinstance(value, str):
+        import yaml
+
+        try:
+            value = yaml.safe_load(value)
+        except yaml.YAMLError as error:
+            raise ValueError(f"invalid codec_config YAML: {error}") from error
+    if not isinstance(value, dict):
+        raise ValueError("codec_config must be a YAML mapping")
+    if "codec" in value:
+        value = value["codec"]
+        if not isinstance(value, dict):
+            raise ValueError("codec must be a YAML mapping")
+    return value
+
+
+def _get_processor(model_type: str, processor_name: str, codec_config: dict):
+    patch_size = int(codec_config.get("patch_size", 16))
+    block_size = int(codec_config.get("block_size", 2))
+    key = (model_type, processor_name, patch_size, block_size)
     with _LOCK:
         proc = _PROC_CACHE.get(key)
         if proc is not None:
             return proc
-        extra = {"rt_pad_label_mask_ratio": 0.0, "codec_patch_size": 16, "codec_block_size": 2,
+        extra = {"rt_pad_label_mask_ratio": 0.0, "codec_patch_size": patch_size,
+                 "codec_block_size": block_size,
                  "default_text_hz": 13}
-        proc = LV._build_processor("aero_realtime_stream", processor_name, extra)
+        from lmms_engine.datasets.processor.config import ProcessorConfig
+        from lmms_engine.mapping_func import DATAPROCESSOR_MAPPING
+
+        from aero_realtime.integration import register_dataset_and_processor
+
+        register_dataset_and_processor()
+        processor_type = {"stream": "aero_realtime_stream"}.get(model_type, model_type)
+        config = ProcessorConfig(
+            processor_name=processor_name,
+            processor_type=processor_type,
+            extra_kwargs=extra,
+        )
+        proc = DATAPROCESSOR_MAPPING[processor_type](config)
+        proc.build()
         _PROC_CACHE[key] = proc
         return proc
 
 
-def _get_sparse(video_path: str, duration):
-    key = (os.path.abspath(video_path), round(float(duration or 0.0), 3))
+def _get_sparse(video_path: str, duration, codec_config: dict):
+    config_key = json.dumps(codec_config, sort_keys=True, separators=(",", ":"))
+    key = (os.path.abspath(video_path), round(float(duration or 0.0), 3), config_key)
     with _LOCK:
         cached = _SPARSE_CACHE.get(key)
     if cached is not None:
         return cached
-    sparse, waveform = LV._load_video_inputs(video_path, duration)
+
+    from aero_realtime.dataset.aero_realtime_stream.iterable import (
+        preprocess_video,
+    )
+    from codec_prep.audio import build_clip_audio
+
+    from codec_prep.audio import probe_video_duration
+
+    actual_duration = probe_video_duration(video_path) or duration or 0.0
+    sparse = preprocess_video(video_path, codec_config, float(actual_duration))
+    waveform = build_clip_audio(
+        video_path=video_path,
+        target_sr=16000,
+        clip_start=0.0,
+        clip_end=None,
+    )
     with _LOCK:
         _SPARSE_CACHE[key] = (sparse, waveform)
     return sparse, waveform
 
 
-def _build_sample(row: dict, data_folder: str, model_type: str, processor_name: str, text_hz):
+def _build_sample(
+    row: dict,
+    data_folder: str,
+    model_type: str,
+    processor_name: str,
+    text_hz,
+    codec_config: dict,
+):
     messages = _parse_messages(row.get("messages"))
     url = _video_url(messages)
     if not url:
@@ -179,8 +252,8 @@ def _build_sample(row: dict, data_folder: str, model_type: str, processor_name: 
     abs_url = url if os.path.isabs(url) else os.path.join(data_folder, url)
     if not os.path.exists(abs_url):
         raise FileNotFoundError(f"video not found: {abs_url}")
-    sparse, waveform = _get_sparse(abs_url, row.get("duration"))
-    proc = _get_processor(model_type, processor_name)
+    sparse, waveform = _get_sparse(abs_url, row.get("duration"), codec_config)
+    proc = _get_processor(model_type, processor_name, codec_config)
     sample = proc.process_prepared(
         messages_json=row["messages"] if isinstance(row["messages"], str) else json.dumps(row["messages"]),
         realtime=bool(row["realtime"]),
@@ -297,6 +370,56 @@ def _compress_runs(tokens: list) -> list:
     return runs
 
 
+def _seconds_payload(proc, sample, sparse) -> list:
+    tokenizer = proc.tokenizer
+    input_ids = sample["input_ids"].reshape(-1).tolist()
+    labels = sample["labels"].reshape(-1).tolist()
+    rate_ids = {
+        tokenizer.convert_tokens_to_ids(f"<|rt_{hz}hz|>"): hz for hz in (13, 25)
+    }
+    fill_id = tokenizer.convert_tokens_to_ids("<|rt_fill|>")
+    media_ids = {
+        int(proc.video_token_id), int(proc.audio_token_id),
+        *(tokenizer.convert_tokens_to_ids(token) for token in (
+            "<|vision_start|>", "<|vision_end|>", "<|audio_start|>", "<|audio_end|>",
+        )),
+    }
+    seconds = []
+    start = 0
+    pos = 0
+    while pos < len(input_ids):
+        token_id = input_ids[pos]
+        if labels[pos] != token_id or (token_id != proc.rt_pad_id and token_id not in rate_ids):
+            pos += 1
+            continue
+        end = pos + 1
+        assistant_ids = []
+        if token_id in rate_ids:
+            end = pos + rate_ids[token_id] + 2
+            if end > len(input_ids) or input_ids[end - 1] != tokenizer.eos_token_id:
+                raise ValueError("invalid fixed-rate text window")
+            assistant_ids = [i for i in input_ids[pos + 1:end - 1] if i != fill_id]
+        window_ids = input_ids[start:end]
+        seconds.append({
+            "second": len(seconds),
+            "frame_indices": [],
+            "audio_tokens": window_ids.count(int(proc.audio_token_id)),
+            "user_text": tokenizer.decode([i for i in input_ids[start:pos] if i not in media_ids]),
+            "assistant_text": tokenizer.decode(assistant_ids),
+            "decision": tokenizer.convert_ids_to_tokens(token_id),
+        })
+        start = end
+        pos = end
+    if start != len(input_ids):
+        raise ValueError("stream tokens have no final second boundary")
+    frame_cursor = 0
+    for window in seconds:
+        while frame_cursor < len(sparse.frame_pts) and sparse.frame_pts[frame_cursor] < window["second"] + 1:
+            window["frame_indices"].append(frame_cursor)
+            frame_cursor += 1
+    return seconds
+
+
 def _audio_payload(waveform, points: int = 1600) -> dict:
     import numpy as np
 
@@ -319,88 +442,65 @@ def _audio_payload(waveform, points: int = 1600) -> dict:
     }
 
 
-def _decode_frames(video_path: str, max_side: int, max_frames: int = 600) -> list:
-    """Decode the clip at a constant stride and return ``[(sec, jpeg_b64), ...]``.
-
-    The frame list is aligned to the clip's own frames, so a codec source-frame
-    index maps to a list position by ``stride``.
-    """
-    import base64
+def _ensure_sampled_frames(video_path: str, max_side: int, frame_ids: list[int]) -> dict[int, str]:
+    """Decode and cache only the source frames selected by the training codec."""
+    key = (os.path.abspath(video_path), int(max_side))
+    frame_ids = list(dict.fromkeys(int(frame_id) for frame_id in frame_ids))
+    with _LOCK:
+        cached = _FRAME_CACHE.setdefault(key, {})
+        missing = [frame_id for frame_id in frame_ids if frame_id not in cached]
+    if not missing:
+        return cached
 
     with tempfile.TemporaryDirectory() as tmp:
+        selection = "+".join(f"eq(n\\,{frame_id})" for frame_id in missing)
         cmd = [
             "ffmpeg", "-nostdin", "-loglevel", "error", "-y",
             "-i", video_path,
-            "-vf", f"scale='min({max_side},iw)':-2",
+            "-vf", f"select={selection},scale='min({max_side},iw)':-2",
+            "-fps_mode", "passthrough",
             os.path.join(tmp, "f_%06d.jpg"),
         ]
         subprocess.run(cmd, check=True, capture_output=True)
         files = sorted(name for name in os.listdir(tmp) if name.endswith(".jpg"))
-        total = len(files)
-        if total == 0:
-            return [], 0.0, 1
-        stride = max(1, math.ceil(total / max_frames)) if max_frames else 1
-        fps = _probe_fps(video_path)
-        out = []
-        for i in range(0, total, stride):
-            with open(os.path.join(tmp, files[i]), "rb") as handle:
-                out.append((i / fps if fps else float(i), base64.b64encode(handle.read()).decode("ascii")))
-        return out, fps, stride
-
-
-def _probe_fps(video_path: str) -> float:
-    try:
-        out = subprocess.run(
-            ["ffprobe", "-v", "error", "-select_streams", "v:0",
-             "-show_entries", "stream=r_frame_rate", "-of", "default=nw=1:nk=1", video_path],
-            capture_output=True, text=True,
-        ).stdout.strip()
-        num, _, den = out.partition("/")
-        return float(num) / float(den) if den else float(num or 0)
-    except Exception:  # noqa: BLE001
-        return 0.0
-
-
-def _ensure_frames(video_path: str, max_side: int):
-    """Decode (once) and cache frames for a video at a display size."""
-    import base64
-
-    key = (os.path.abspath(video_path), int(max_side))
+        if len(files) != len(missing):
+            raise RuntimeError(
+                f"decoded {len(files)} of {len(missing)} codec-sampled frames"
+            )
+        decoded = {}
+        for frame_id, filename in zip(missing, files):
+            with open(os.path.join(tmp, filename), "rb") as handle:
+                decoded[frame_id] = base64.b64encode(handle.read()).decode("ascii")
     with _LOCK:
-        cached = _FRAME_CACHE.get(key)
-    if cached is None:
-        cached = _decode_frames(video_path, max_side)
-        with _LOCK:
-            _FRAME_CACHE[key] = cached
+        cached.update(decoded)
     return cached
-
-
-def _thumb_jpeg(b64: str, max_side: int) -> str:
-    """Downscale a cached JPEG for the thumbnail strip."""
-    import base64
-    import io
-
-    from PIL import Image
-
-    with Image.open(io.BytesIO(base64.b64decode(b64))) as image:
-        image.thumbnail((max_side, max_side))
-        buffer = io.BytesIO()
-        image.convert("RGB").save(buffer, format="JPEG", quality=70)
-    return base64.b64encode(buffer.getvalue()).decode("ascii")
 
 
 def _frame_patches(sparse) -> list:
     """Per source frame: its own selected (grid_h, grid_w) cells (not a union)."""
     frames = []
     offset = 0
-    for count, pts in zip(sparse.frame_patch_counts, sparse.frame_pts):
+    for count, pts, gop_id, frame_id in zip(
+        sparse.frame_patch_counts,
+        sparse.frame_pts,
+        sparse.frame_gop_ids,
+        sparse.frame_ids,
+    ):
         count = int(count)
         cells = []
         if count:
             block = sparse.patch_positions[offset : offset + count]
             for h, w in zip(block[:, 1].tolist(), block[:, 2].tolist()):
                 cells.append([int(h), int(w)])
-        frames.append({"pts": float(pts), "count": count, "patches": cells})
+        frames.append(
+            {
+                "pts": float(pts),
+                "count": count,
+                "patches": cells,
+                "gop_id": int(gop_id),
+                "frame_id": int(frame_id),
+            }
+        )
         offset += count
     return frames
 
@@ -415,61 +515,66 @@ def _build_frames_response(body: dict) -> dict:
     model_type = body.get("model_type") or "stream"
     processor_name = body.get("processor_name") or DEFAULT_STREAM_CKPT
     text_hz = body.get("text_hz")
-    max_frames = int(body.get("max_frames") or 120)
     frame_side = int(body.get("frame_side") or 512)
+    codec_config = _parse_codec_config(body.get("codec_config"))
 
     row = _row(parquet, index)
     proc, sparse, waveform, sample, abs_url = _build_sample(
-        row, data_folder, model_type, processor_name, text_hz
+        row, data_folder, model_type, processor_name, text_hz, codec_config
     )
     grid_hw = tuple(int(x) for x in sparse.frame_grid_hw[0]) if sparse.frame_grid_hw else (0, 0)
     frame_patches = _frame_patches(sparse)
 
-    # Metadata only; the browser fetches each frame image lazily from /api/frame,
-    # so a long clip does not dump hundreds of images into one response.
-    decoded, fps, stride = _ensure_frames(abs_url, frame_side)
-    if max_frames and len(decoded) > max_frames:
-        step = math.ceil(len(decoded) / max_frames)
-        decoded = decoded[::step]
-        stride = stride * step
-    frames_payload = []
-    for order, (sec, _b64) in enumerate(decoded):
-        src_index = order * stride
-        meta = frame_patches[src_index] if src_index < len(frame_patches) else {"patches": [], "count": 0}
-        frames_payload.append(
-            {
-                "sec": round(sec, 3),
-                "src_index": src_index,
-                "selected": meta["patches"],
-                "selected_count": meta.get("count", 0),
-            }
-        )
+    frames_payload = [
+        {
+            "sec": round(frame["pts"], 3),
+            "src_index": frame["frame_id"],
+            "selected": frame["patches"],
+            "selected_count": frame["count"],
+            "gop_id": frame["gop_id"],
+        }
+        for frame in frame_patches
+    ]
 
     return {
         "model_type": model_type,
         "processor_name": processor_name,
         "grid_hw": list(grid_hw),
         "num_source_frames": len(sparse.frame_pts),
-        "fps": fps,
-        "stride": stride,
+        "num_gops": len({frame["gop_id"] for frame in frame_patches}),
         "frame_side": frame_side,
         "num_frames": len(frames_payload),
         "frames": frames_payload,
+        "seconds": _seconds_payload(proc, sample, sparse),
         "audio": _audio_payload(waveform),
         **_tokens_payload(proc, sample),
     }
 
 
-def _frame_image(parquet: str, index: int, frame_side: int, order: int, thumb: bool, data_folder: str) -> str:
+def _frame_image(
+    parquet: str,
+    index: int,
+    frame_side: int,
+    frame_id: int | None,
+    data_folder: str,
+    codec_config: dict,
+    order: int | None = None,
+) -> str:
     row = _row(parquet, index)
     messages = _parse_messages(row.get("messages"))
     url = _video_url(messages)
     abs_url = url if url and os.path.isabs(url) else os.path.join(data_folder or DEFAULT_DATA_ROOT, url or "")
-    decoded, _fps, stride = _ensure_frames(abs_url, frame_side)
-    if order < 0 or order >= len(decoded):
-        raise IndexError(f"frame {order} out of range (0..{len(decoded) - 1})")
-    b64 = decoded[order][1]
-    return _thumb_jpeg(b64, 96) if thumb else b64
+    sparse, _waveform = _get_sparse(abs_url, row.get("duration"), codec_config)
+    if frame_id is None:
+        if order is None:
+            raise ValueError("frame_id or order is required")
+        if order < 0 or order >= len(sparse.frame_ids):
+            raise IndexError(f"frame order {order} out of range")
+        frame_id = sparse.frame_ids[order]
+    frame_id = int(frame_id)
+    if frame_id not in sparse.frame_ids:
+        raise IndexError(f"frame {frame_id} is not selected by the training codec")
+    return _ensure_sampled_frames(abs_url, frame_side, [frame_id])[frame_id]
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -491,17 +596,18 @@ class _Handler(BaseHTTPRequestHandler):
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(data)
 
-    def _send_jpeg(self, b64: str) -> None:
+    def _send_jpeg(self, b64: str | bytes, cache: bool = False) -> None:
         import base64
 
-        data = base64.b64decode(b64)
+        data = base64.b64decode(b64) if isinstance(b64, str) else b64
         self.send_response(200)
         self.send_header("Content-Type", "image/jpeg")
         self.send_header("Content-Length", str(len(data)))
-        self.send_header("Cache-Control", "max-age=3600")
+        self.send_header("Cache-Control", "private, max-age=3600" if cache else "no-store")
         self.end_headers()
         self.wfile.write(data)
 
@@ -512,6 +618,23 @@ class _Handler(BaseHTTPRequestHandler):
             if parsed.path in ("/", "/index.html"):
                 self._send_html(INDEX_HTML)
                 return
+            if parsed.path == "/evaluation":
+                from pathlib import Path
+
+                self._send_html(Path(__file__).with_name("evaluation.html").read_text())
+                return
+            if parsed.path.startswith("/api/eval/"):
+                from visualization import eval_results
+
+                if parsed.path == "/api/eval/runs":
+                    self._send_json(eval_results.catalog(query.get("root", "results")))
+                    return
+                if parsed.path == "/api/eval/cache":
+                    self._send_json(eval_results.cache_metadata(query["path"]))
+                    return
+                if parsed.path == "/api/eval/preview":
+                    self._send_jpeg(eval_results.cache_preview(query["path"], int(query["second"])), cache=True)
+                    return
             if parsed.path == "/api/rows":
                 self._send_json(_row_ids(query["parquet"]))
                 return
@@ -540,9 +663,10 @@ class _Handler(BaseHTTPRequestHandler):
                     query["parquet"],
                     int(query.get("index", 0)),
                     int(query.get("frame_side", 512)),
-                    int(query.get("order", 0)),
-                    query.get("thumb") == "1",
+                    int(query["frame_id"]) if "frame_id" in query else None,
                     query.get("data_folder") or DEFAULT_DATA_ROOT,
+                    _parse_codec_config(query.get("codec_config")),
+                    int(query["order"]) if "order" in query else None,
                 )
                 self._send_jpeg(b64)
                 return
@@ -561,6 +685,12 @@ class _Handler(BaseHTTPRequestHandler):
         try:
             if parsed.path == "/api/frames":
                 self._send_json(_build_frames_response(body))
+                return
+            if parsed.path in ("/api/eval/compare", "/api/eval/sample"):
+                from visualization import eval_results
+
+                function = eval_results.comparison if parsed.path.endswith("compare") else eval_results.sample_detail
+                self._send_json(function(body))
                 return
             self._send_json({"error": f"unknown path {parsed.path}"}, 404)
         except Exception as error:  # noqa: BLE001
@@ -585,6 +715,9 @@ INDEX_HTML = r"""<!DOCTYPE html>
   label { color: #9aa4b2; font-size: 12px; }
   input, select, button { background: #0f1115; color: #e6e6e6; border: 1px solid #333a45;
            border-radius: 6px; padding: 5px 8px; font: inherit; }
+  textarea { display: block; width: min(760px, 90vw); height: 190px; margin-top: 6px;
+             background: #0f1115; color: #e6e6e6; border: 1px solid #333a45;
+             border-radius: 6px; padding: 8px; font: 12px/1.45 ui-monospace, monospace; }
   input[type=text] { min-width: 220px; }
   input.wide { min-width: 320px; }
   button { cursor: pointer; background: #24304a; border-color: #3b4c73; }
@@ -612,11 +745,10 @@ INDEX_HTML = r"""<!DOCTYPE html>
   .scrub-top input[type=range] { flex: 1; }
   #mainFrame { display: block; width: 100%; max-width: 640px; height: auto;
                border: 1px solid #2c313a; border-radius: 6px; background: #0f1115; }
-  .strip { display: flex; gap: 4px; overflow-x: auto; margin-top: 8px; padding-bottom: 4px; }
-  .strip img { height: 54px; border: 2px solid transparent; border-radius: 4px;
-               cursor: pointer; opacity: .75; }
-  .strip img:hover { opacity: 1; }
-  .strip img.active { border-color: #22c55e; opacity: 1; }
+  .frame-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+                    margin-bottom: 8px; }
+  #secondJump { width: 80px; }
+  #secondText { margin-top: 12px; }
   .frame { background: #0f1115; border: 1px solid #2c313a; border-radius: 6px;
            overflow: hidden; }
   .frame canvas { display: block; width: 100%; height: auto; }
@@ -651,7 +783,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
 </head>
 <body>
 <header>
-  <h1>Aero Realtime Data Visualizer</h1>
+  <h1>Aero Realtime Data Visualizer · Training · <a href="/evaluation" style="color:#93c5fd">Evaluation</a></h1>
   <div class="controls">
     <label>parquet</label>
     <input class="wide" id="parquet" type="text" placeholder="/path/to/qa.parquet"/>
@@ -678,6 +810,29 @@ INDEX_HTML = r"""<!DOCTYPE html>
     <button id="genBtn" class="primary">Generate frames</button>
     <span id="status" class="muted"></span>
   </div>
+  <details style="margin-top:10px">
+    <summary class="muted">Codec config (YAML)</summary>
+    <textarea id="codecConfig" spellcheck="false">codec:
+  frame_sampling_mode: fps
+  sample_fps: 30
+  sample_fps_by_duration:
+    - max_duration_sec: 120
+      sample_fps: 30
+    - max_duration_sec: 540
+      sample_fps: 8
+    - max_duration_sec: 1800
+      sample_fps: 2
+    - sample_fps: 1
+  grouping_mode: fixed
+  group_size: 32
+  images_per_group: 2
+  patch_size: 16
+  block_size: 2
+  max_pixels: 360448
+  avoid_keyframes: false
+  thread_count: 1
+  decode_backend: cv_reader_pixels</textarea>
+  </details>
 </header>
 
 <div class="main">
@@ -692,14 +847,23 @@ INDEX_HTML = r"""<!DOCTYPE html>
         <span class="item"><i class="swatch" style="background:#22c55e"></i>kept patch (codec)</span>
         <span class="item"><i class="swatch" style="background:#101216;border:1px solid #555"></i>dropped patch (dimmed)</span>
       </div>
-      <div class="scrub-top">
-        <button id="framePrev">&#8592;</button>
-        <input id="scrub" type="range" min="0" max="0" value="0"/>
-        <button id="frameNext">&#8594;</button>
+      <div class="frame-controls">
+        <button id="secondPrev">&#8592; Prev second</button>
+        <select id="secondSelect" aria-label="Second window"></select>
+        <button id="secondNext">Next second &#8594;</button>
+        <label for="secondJump">Jump to (s)</label>
+        <input id="secondJump" type="number" min="0" step="1" value="0"/>
+        <button id="jumpBtn">Go</button>
+        <button id="playSecond">&#9654; Play second</button>
+        <button id="framePrev">&#8592; Frame</button>
+        <button id="frameNext">Frame &#8594;</button>
         <span id="frameInfo" class="muted"></span>
       </div>
+      <div class="scrub-top">
+        <input id="scrub" type="range" min="0" max="0" value="0"/>
+      </div>
       <canvas id="mainFrame"></canvas>
-      <div class="strip" id="thumbStrip"></div>
+      <div id="secondText"></div>
     </section>
     <section id="audioSection" style="display:none">
       <h2>Audio waveform</h2>
@@ -710,7 +874,6 @@ INDEX_HTML = r"""<!DOCTYPE html>
     <section>
       <h2>input_ids / labels</h2>
       <div id="stats" class="stats muted">Generate frames to inspect tokens.</div>
-      <div id="decoded" class="muted"></div>
       <div id="tokens" class="tokwrap"></div>
     </section>
   </div>
@@ -762,6 +925,8 @@ async function loadRows() {
 }
 
 async function loadSample(index) {
+  stopSecondPlayback();
+  ++FRAME_REQUEST;
   const parquet = $("parquet").value.trim();
   $("index").value = index;
   $("rowSelect").value = String(index);
@@ -776,7 +941,6 @@ async function loadSample(index) {
     $("audioSection").style.display = "none";
     $("stats").textContent = "Generate frames to inspect tokens.";
     $("tokens").innerHTML = "";
-    $("decoded").innerHTML = "";
     setStatus("row " + index + (data.video_found ? "" : " (video missing!)"));
   } catch (err) { setStatus(""); showError("messages", err); }
 }
@@ -814,12 +978,14 @@ async function generateFrames() {
       data_folder: $("dataFolder").value.trim(),
       model_type: $("modelType").value,
       text_hz: $("textHz").value || null,
+      codec_config: $("codecConfig").value,
     };
     const data = await postJSON("/api/frames", body);
     CTX = {
       parquet, index,
       data_folder: $("dataFolder").value.trim(),
       frame_side: data.frame_side,
+      codec_config: body.codec_config,
     };
     renderFrames(data);
     renderTokens(data);
@@ -833,57 +999,107 @@ async function generateFrames() {
 }
 
 let FRAMES = null;      // last /api/frames payload
-let CUR = 0;            // current frame index
+let SECONDS = [];
+let SECOND_INDEX = 0;
+let CUR = 0;
 let CTX = {};           // params needed to fetch frame images
+let PLAY_TIMER = null;
+let FRAME_REQUEST = 0;
 
-function imgUrl(order, thumb) {
+function imgUrl(frameId) {
   return "/api/frame?parquet=" + encodeURIComponent(CTX.parquet)
        + "&data_folder=" + encodeURIComponent(CTX.data_folder || "")
        + "&frame_side=" + CTX.frame_side
        + "&index=" + CTX.index
-       + "&order=" + order
-       + (thumb ? "&thumb=1" : "");
+       + "&frame_id=" + frameId
+       + "&codec_config=" + encodeURIComponent(CTX.codec_config);
 }
 
 function renderFrames(data) {
   $("framesSection").style.display = "block";
   FRAMES = data;
+  stopSecondPlayback();
   CUR = 0;
   $("frameMeta").textContent =
-    `(model=${data.model_type}, grid ${data.grid_hw.join("x")}, ${data.num_frames} shown / ${data.num_source_frames} src frames @ ${data.fps || "?"} fps, stride ${data.stride})`;
-  const scrub = $("scrub");
-  scrub.min = "0";
-  scrub.max = String(Math.max(0, data.frames.length - 1));
-  scrub.value = "0";
-  buildStrip();
+    `(model=${data.model_type}, grid ${data.grid_hw.join("x")}, ${data.num_frames} codec-sampled frames across ${data.seconds.length} seconds)`;
+  SECONDS = data.seconds;
+  const select = $("secondSelect");
+  select.innerHTML = "";
+  SECONDS.forEach((second, i) => {
+    const option = document.createElement("option");
+    option.value = String(i);
+    option.textContent = `${second.second}–${second.second + 1}s · ${second.frame_indices.length} frames`;
+    select.appendChild(option);
+  });
+  $("secondJump").max = String(Math.max(0, SECONDS.length - 1));
+  showSecond(0);
+}
+
+function stopSecondPlayback() {
+  if (PLAY_TIMER !== null) clearInterval(PLAY_TIMER);
+  PLAY_TIMER = null;
+  $("playSecond").textContent = "▶ Play second";
+}
+
+function showSecond(index) {
+  if (!SECONDS.length || !Number.isFinite(index)) return;
+  stopSecondPlayback();
+  SECOND_INDEX = Math.max(0, Math.min(SECONDS.length - 1, Math.floor(index)));
+  CUR = 0;
+  $("secondSelect").value = String(SECOND_INDEX);
+  $("secondJump").value = String(SECOND_INDEX);
+  $("secondPrev").disabled = SECOND_INDEX === 0;
+  $("secondNext").disabled = SECOND_INDEX === SECONDS.length - 1;
+  const second = SECONDS[SECOND_INDEX];
+  const box = $("secondText");
+  box.innerHTML = "";
+  const summary = document.createElement("div");
+  summary.className = "muted";
+  summary.textContent = `${second.second}–${second.second + 1}s · V: ${second.frame_indices.length} codec-sampled frames · A: ${second.audio_tokens} tokens · T: ${second.decision}`;
+  box.appendChild(summary);
+  for (const [role, text] of [["user", second.user_text], ["assistant", second.assistant_text]]) {
+    const message = document.createElement("div");
+    message.className = "msg " + role;
+    const meta = document.createElement("div");
+    meta.className = "meta";
+    meta.textContent = role + " text";
+    const body = document.createElement("div");
+    body.className = "body";
+    body.textContent = text || "(no text in this second)";
+    message.appendChild(meta);
+    message.appendChild(body);
+    box.appendChild(message);
+  }
   showFrame(0);
 }
 
-function buildStrip() {
-  const strip = $("thumbStrip");
-  strip.innerHTML = "";
-  for (let i = 0; i < FRAMES.frames.length; i++) {
-    const img = document.createElement("img");
-    img.loading = "lazy";
-    img.src = imgUrl(i, true);
-    img.dataset.order = String(i);
-    img.onclick = () => { $("scrub").value = String(i); showFrame(i); };
-    strip.appendChild(img);
-  }
-}
-
-function showFrame(order) {
-  CUR = order;
-  const meta = FRAMES.frames[order];
-  $("scrub").value = String(order);
-  $("frameInfo").textContent =
-    `${meta.sec}s · src#${meta.src_index} · ${meta.selected_count}/${FRAMES.grid_hw[0] * FRAMES.grid_hw[1]} kept`;
-  for (const el of $("thumbStrip").children) {
-    el.classList.toggle("active", Number(el.dataset.order) === order);
-  }
+function showFrame(offset) {
+  const second = SECONDS[SECOND_INDEX];
+  if (!second) return;
+  const count = second.frame_indices.length;
+  CUR = Math.max(0, Math.min(count - 1, offset));
+  const scrub = $("scrub");
+  scrub.min = "0";
+  scrub.max = String(Math.max(0, count - 1));
+  scrub.value = String(CUR);
+  scrub.disabled = count < 2;
+  $("playSecond").disabled = count < 2;
+  $("framePrev").disabled = CUR === 0;
+  $("frameNext").disabled = CUR >= count - 1;
   const canvas = $("mainFrame");
+  const request = ++FRAME_REQUEST;
+  canvas.getContext("2d").clearRect(0, 0, canvas.width, canvas.height);
+  canvas.style.display = count ? "block" : "none";
+  if (!count) {
+    $("frameInfo").textContent = `${second.second}–${second.second + 1}s · no codec-sampled frames`;
+    return;
+  }
+  const meta = FRAMES.frames[second.frame_indices[CUR]];
+  $("frameInfo").textContent =
+    `${second.second}–${second.second + 1}s · frame ${CUR + 1}/${count} · ${meta.sec}s · src#${meta.src_index} · ${meta.selected_count}/${FRAMES.grid_hw[0] * FRAMES.grid_hw[1]} kept`;
   const img = new Image();
   img.onload = () => {
+    if (request !== FRAME_REQUEST) return;
     canvas.width = img.width; canvas.height = img.height;
     const ctx = canvas.getContext("2d");
     ctx.drawImage(img, 0, 0);
@@ -902,7 +1118,12 @@ function showFrame(order) {
       for (const [h, w] of meta.selected) ctx.strokeRect(w * cw, h * ch, cw, ch);
     }
   };
-  img.src = imgUrl(order, false);
+  img.onerror = () => {
+    if (request !== FRAME_REQUEST) return;
+    stopSecondPlayback();
+    $("frameInfo").textContent += " · Image load failed";
+  };
+  img.src = imgUrl(meta.src_index);
 }
 
 function renderTokens(data) {
@@ -914,10 +1135,6 @@ function renderTokens(data) {
     `<span><b>${st.video_tokens}</b> video</span>` +
     `<span><b>${st.audio_tokens}</b> audio</span>` +
     `<span><b>${st.pad_tokens}</b> rt_pad</span>`;
-  $("decoded").innerHTML =
-    `<div class="muted" style="margin-bottom:6px">decoded input (no video/audio pads):</div>` +
-    `<pre>${escapeHtml(data.decoded_input || "")}</pre>` +
-    (data.decoded_labels ? `<div class="muted" style="margin:8px 0 6px">decoded labels (supervised only):</div><pre>${escapeHtml(data.decoded_labels)}</pre>` : "");
   const box = $("tokens");
   box.innerHTML =
     '<div class="legend" style="margin:0 0 8px">' +
@@ -979,9 +1196,25 @@ $("loadBtn").onclick = loadRows;
 $("genBtn").onclick = generateFrames;
 $("prevBtn").onclick = () => { const i = Math.max(0, parseInt($("index").value || "0", 10) - 1); loadSample(i); };
 $("nextBtn").onclick = () => { const i = Math.min(TOTAL - 1, parseInt($("index").value || "0", 10) + 1); loadSample(i); };
-$("scrub").oninput = (e) => { if (FRAMES) showFrame(parseInt(e.target.value, 10)); };
-$("framePrev").onclick = () => { if (FRAMES) showFrame(Math.max(0, CUR - 1)); };
-$("frameNext").onclick = () => { if (FRAMES) showFrame(Math.min(FRAMES.frames.length - 1, CUR + 1)); };
+$("secondPrev").onclick = () => showSecond(SECOND_INDEX - 1);
+$("secondNext").onclick = () => showSecond(SECOND_INDEX + 1);
+$("secondSelect").onchange = (e) => showSecond(parseInt(e.target.value, 10));
+$("jumpBtn").onclick = () => showSecond(parseInt($("secondJump").value, 10));
+$("secondJump").onkeydown = (e) => { if (e.key === "Enter") $("jumpBtn").click(); };
+$("playSecond").onclick = () => {
+  const second = SECONDS[SECOND_INDEX];
+  if (!second || second.frame_indices.length < 2) return;
+  if (PLAY_TIMER !== null) { stopSecondPlayback(); return; }
+  showFrame(0);
+  $("playSecond").textContent = "⏸ Pause";
+  PLAY_TIMER = setInterval(() => {
+    if (CUR >= second.frame_indices.length - 1) { stopSecondPlayback(); return; }
+    showFrame(CUR + 1);
+  }, 250);
+};
+$("scrub").oninput = (e) => { if (FRAMES) { stopSecondPlayback(); showFrame(parseInt(e.target.value, 10)); } };
+$("framePrev").onclick = () => { if (FRAMES) { stopSecondPlayback(); showFrame(CUR - 1); } };
+$("frameNext").onclick = () => { if (FRAMES) { stopSecondPlayback(); showFrame(CUR + 1); } };
 $("rowSelect").onchange = (e) => { if (e.target.value !== "") loadSample(parseInt(e.target.value, 10)); };
 $("index").onchange = (e) => loadSample(parseInt(e.target.value || "0", 10));
 

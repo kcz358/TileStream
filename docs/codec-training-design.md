@@ -220,8 +220,9 @@ bash scripts/train/launch.sh codec \
   trainer_args.max_steps=100
 ```
 
-The default is eight GPUs. Override it with `NGPUS`. Logs are written to
-`logs/codec_<timestamp>_<pid>.log`.
+The default is eight GPUs. Override it with `NGPUS`. Logs are grouped under
+`logs/<trainer_args.run_name>_<YYYYMMDD_HHMMSS>/`, with separate node and rank
+logs. Only global rank 0 is shown in the console.
 
 At 95,000 packed tokens per rank, eight DP ranks, and
 `sp_ulysses_degree: 1`, the theoretical maximum is 760,000 unique tokens per

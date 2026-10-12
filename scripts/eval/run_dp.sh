@@ -22,6 +22,8 @@
 #   CODEC_CACHE  eval_config.backend.codec_cache_root   (optional)
 #   OUT_ROOT     results base dir        (default results)
 #   GROUP        task group (configs/task/<group>.yaml)  (default ovobench)
+#   RUN_NAME     log directory name      (default <model-basename>_<group>)
+#   RUN_TIMESTAMP log directory timestamp (default YYYYMMDD_HHMMSS)
 set -uo pipefail
 
 MODEL="${1:?usage: run_dp.sh <model> <group> [overrides...]}"
@@ -39,9 +41,18 @@ OVERRIDES=("$@")
 
 cd "$(dirname "$0")/../.." || exit 1
 PY=.venv-eval/bin/torchrun
+MODEL_NAME="${MODEL%/}"
+RUN_NAME="${RUN_NAME:-${MODEL_NAME##*/}_${GROUP}}"
+RUN_NAME="${RUN_NAME//\//_}"
+RUN_NAME="${RUN_NAME//\\/_}"
+LOG_DIR="$PWD/logs/${RUN_NAME}_${RUN_TIMESTAMP:-$(date +%Y%m%d_%H%M%S)}"
+NODE_LOG_DIR="${LOG_DIR}/world_size_${NPROC}/node_rank_0"
+mkdir -p "${NODE_LOG_DIR}" || exit 1
 
 ARGS=(
-  --nproc_per_node="$NPROC" --master_port="$PORT" -m aero_realtime.eval
+  --nproc_per_node="$NPROC" --master_port="$PORT"
+  --log-dir="$NODE_LOG_DIR" --redirects=3 --tee=0:3
+  -m aero_realtime.eval
   eval_config.backend.model="$MODEL"
   task="$GROUP"
   eval_config.output.dir="$OUT_ROOT"
@@ -52,9 +63,13 @@ ARGS=(
 [[ -n "${CODEC_CACHE:-}" ]] && ARGS+=(eval_config.backend.codec_cache_root="$CODEC_CACHE")
 ARGS+=("${OVERRIDES[@]}")
 
-echo "===== START $GROUP $(date -u +%H:%M:%S) ====="
-echo "model=$MODEL nproc=$NPROC out=$OUT_ROOT/$GROUP batch=${BATCH:-default} cache=${CODEC_CACHE:-none}"
-"$PY" "${ARGS[@]}"
-rc=$?
-echo "===== END $GROUP rc=$rc $(date -u +%H:%M:%S) ====="
-exit $rc
+echo "Logging to ${LOG_DIR}"
+{
+  echo "===== START $GROUP $(date -u +%H:%M:%S) ====="
+  echo "model=$MODEL nproc=$NPROC out=$OUT_ROOT/$GROUP batch=${BATCH:-default} cache=${CODEC_CACHE:-none}"
+  "$PY" "${ARGS[@]}"
+  rc=$?
+  echo "===== END $GROUP rc=$rc $(date -u +%H:%M:%S) ====="
+  exit "$rc"
+} 2>&1 | tee -a "${NODE_LOG_DIR}/launcher.log"
+exit "${PIPESTATUS[0]}"

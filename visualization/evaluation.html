@@ -1,0 +1,363 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Aero Evaluation Results</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body { margin: 0; background: #14161a; color: #e6e6e6; font: 13px/1.5 ui-monospace, monospace; }
+  header { padding: 14px 18px; background: #1c1f26; border-bottom: 1px solid #333a45; }
+  h1 { font-size: 15px; margin: 0 0 10px; }
+  h2 { font-size: 13px; margin: 0 0 10px; }
+  a { color: #93c5fd; }
+  input, select, button { font: inherit; padding: 5px 8px; border: 1px solid #333a45;
+    border-radius: 6px; background: #0f1115; color: #e6e6e6; }
+  button { cursor: pointer; background: #24304a; }
+  button:disabled { opacity: .5; cursor: default; }
+  label { color: #9aa4b2; }
+  .controls { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  .wide { width: min(480px, 65vw); }
+  .muted { color: #8b95a5; }
+  .err { color: #fca5a5; white-space: pre-wrap; }
+  main { padding: 16px; }
+  section, .column { background: #1a1d23; border: 1px solid #2c313a; border-radius: 8px; padding: 12px; margin-bottom: 14px; }
+  #model { width: min(640px, 100%); min-width: 0; }
+  #selectedModels { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
+  .model-chip { display: flex; align-items: center; gap: 8px; padding: 5px 8px; background: #24304a; border: 1px solid #3b4b69; border-radius: 6px; }
+  .model-chip span { overflow-wrap: anywhere; }
+  .model-chip button { padding: 0 5px; border: 0; background: transparent; }
+  #runChoices { display: grid; gap: 8px; margin-top: 10px; }
+  #runChoices select { max-width: 100%; }
+  .table-scroll { overflow: auto; max-height: 300px; }
+  table { border-collapse: collapse; width: 100%; }
+  th, td { padding: 7px 10px; border: 1px solid #333a45; text-align: left; vertical-align: top; }
+  td { white-space: pre-wrap; word-break: break-word; }
+  th { background: #202631; }
+  .browser { display: grid; grid-template-columns: 290px minmax(0, 1fr); gap: 14px; }
+  #sampleList { display: flex; flex-direction: column; gap: 5px; max-height: 72vh; overflow: auto; margin-top: 8px; }
+  .sample-button { text-align: left; word-break: break-word; }
+  .sample-button.active { border-color: #3b82f6; background: #1e3a5f; }
+  .sample-button small { display: block; color: #9aa4b2; }
+  #columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(360px, 100%), 1fr)); gap: 12px; }
+  .column { min-width: 0; }
+  .column h2 { word-break: break-word; }
+  .answer { background: #10281d; border-left: 3px solid #22c55e; padding: 8px; margin: 10px 0; }
+  pre { margin: 6px 0; white-space: pre-wrap; word-break: break-word; }
+  summary { cursor: pointer; color: #9aa4b2; }
+  details { margin: 10px 0; }
+  .preview { margin-top: 12px; border-top: 1px solid #333a45; padding-top: 10px; }
+  .preview .controls { margin: 6px 0; }
+  .preview canvas { display: block; width: 100%; max-width: 384px; height: auto; background: #14161a; border-radius: 6px; }
+  .preview input[type=range] { width: 100%; }
+  .number { width: 80px; }
+  .events { max-height: 300px; overflow: auto; }
+  .event { border-left: 2px solid #3b82f6; padding: 5px 8px; margin: 6px 0; }
+  @media (max-width: 800px) { .browser { grid-template-columns: 1fr; } #sampleList { max-height: 230px; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Aero Realtime Visualizer · <a href="/">Training</a> · Evaluation</h1>
+  <div class="controls">
+    <label for="resultsRoot">Results directory</label>
+    <input id="resultsRoot" class="wide" type="text" value="./results">
+    <button id="loadRuns">Load results</button>
+    <label for="cacheRoot">Eval codec cache</label>
+    <input id="cacheRoot" class="wide" type="text" placeholder="Use each run's saved cache root">
+    <span id="status" class="muted"></span>
+  </div>
+</header>
+<main>
+  <section>
+    <h2>Compare models</h2>
+    <div class="controls">
+      <label for="model">1. Model</label>
+      <select id="model" disabled><option>Load results to select a model</option></select>
+    </div>
+    <div id="selectedModels"></div>
+    <div class="controls">
+      <label for="task">2. Task</label><select id="task" disabled><option>Select a model first</option></select>
+      <button id="compare" disabled>Compare</button>
+    </div>
+    <div id="runChoices"></div>
+  </section>
+  <section id="metricsSection" hidden>
+    <h2>Saved evaluation metrics</h2>
+    <div id="metrics" class="table-scroll"></div>
+  </section>
+  <div class="browser" id="browser" hidden>
+    <section>
+      <h2>Samples <span id="sampleCount" class="muted"></span></h2>
+      <input id="search" type="search" placeholder="Search ID / question" style="width:100%">
+      <label style="display:block;margin-top:8px"><input id="differences" type="checkbox"> Different outputs / scores only</label>
+      <div id="sampleList"></div>
+    </section>
+    <div>
+      <section id="doc" hidden></section>
+      <div id="columns"></div>
+    </div>
+  </div>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const node = (tag, text, className) => {
+  const el = document.createElement(tag);
+  if (text !== undefined) el.textContent = text;
+  if (className) el.className = className;
+  return el;
+};
+const pretty = value => typeof value === 'string' ? value : JSON.stringify(value, null, 2);
+let RUNS = [], ROWS = [], ACTIVE_KEY = null, CONTEXT = null, VERSION = 0;
+let MODELS = [], SELECTED_MODELS = [];
+const SELECTED_RUNS = new Map();
+let TIMERS = new Set();
+async function api(path, body) {
+  const response = await fetch(path, body ? {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)} : {});
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || response.statusText);
+  return data;
+}
+function status(text, error = false) { $('status').textContent = text; $('status').className = error ? 'err' : 'muted'; }
+function stopPlayback() { for (const timer of TIMERS) clearInterval(timer); TIMERS.clear(); }
+function modelName(model) {
+  return model.replace(/\/+$/, '').split('/').pop();
+}
+function clearComparison() {
+  stopPlayback(); ++VERSION;
+  $('browser').hidden = true; $('metricsSection').hidden = true;
+  $('columns').replaceChildren(); ROWS = []; ACTIVE_KEY = null; CONTEXT = null;
+}
+function selection() { return SELECTED_MODELS.map(model => SELECTED_RUNS.get(model)).filter(Boolean); }
+function renderModels() {
+  const remaining = MODELS.filter(model => !SELECTED_MODELS.includes(model));
+  const placeholder = node('option', remaining.length ? (SELECTED_MODELS.length ? 'Select another model…' : 'Select a model…') : 'All models selected');
+  placeholder.value = '';
+  $('model').replaceChildren(placeholder, ...remaining.map(model => {
+    const option = node('option', modelName(model)); option.value = model; option.title = model; return option;
+  }));
+  $('model').disabled = !remaining.length;
+  $('selectedModels').replaceChildren(...SELECTED_MODELS.map(model => {
+    const chip = node('div', undefined, 'model-chip'); chip.title = model;
+    const remove = node('button', '×'); remove.setAttribute('aria-label', `Remove ${modelName(model)}`);
+    remove.onclick = () => {
+      SELECTED_MODELS = SELECTED_MODELS.filter(value => value !== model);
+      SELECTED_RUNS.delete(model); clearComparison(); renderModels(); updateTasks();
+    };
+    chip.append(node('span', modelName(model)), remove); return chip;
+  }));
+}
+function updateTasks() {
+  const previous = $('task').value;
+  const available = SELECTED_MODELS.map(model => new Set(RUNS.filter(run => run.model === model).flatMap(run => run.tasks)));
+  const tasks = available.length ? [...available[0]].filter(task => available.every(set => set.has(task))).sort() : [];
+  const placeholder = node('option', !SELECTED_MODELS.length ? 'Select a model first' : tasks.length ? 'Select a task…' : 'No common tasks for these models');
+  placeholder.value = '';
+  $('task').replaceChildren(placeholder, ...tasks.map(task => {const opt = node('option', task); opt.value = task; return opt;}));
+  if (tasks.includes(previous)) $('task').value = previous;
+  $('task').disabled = !tasks.length;
+  updateRunChoices();
+}
+function updateRunChoices() {
+  $('runChoices').replaceChildren();
+  const task = $('task').value;
+  for (const model of SELECTED_MODELS) {
+    const runs = RUNS.filter(run => run.model === model && run.tasks.includes(task)).sort((a, b) => b.date.localeCompare(a.date) || b.id.localeCompare(a.id));
+    if (!runs.length) { SELECTED_RUNS.delete(model); continue; }
+    if (!runs.some(run => run.id === SELECTED_RUNS.get(model))) SELECTED_RUNS.set(model, runs[0].id);
+    if (runs.length < 2) continue;
+    const row = node('div', undefined, 'controls');
+    const select = node('select'); select.setAttribute('aria-label', `Run for ${modelName(model)}`);
+    select.replaceChildren(...runs.map(run => {
+      const option = node('option', `${run.date.replace('_', ' · ')}${run.id.endsWith('_judged') ? ' · judged' : ''}`);
+      option.value = run.id; option.title = run.id; return option;
+    }));
+    select.value = SELECTED_RUNS.get(model);
+    select.onchange = () => { SELECTED_RUNS.set(model, select.value); clearComparison(); };
+    row.append(node('span', `${modelName(model)} · Run`, 'muted'), select); $('runChoices').appendChild(row);
+  }
+  $('compare').disabled = !task || selection().length !== SELECTED_MODELS.length || !SELECTED_MODELS.length;
+}
+async function loadRuns() {
+  stopPlayback();
+  const version = ++VERSION;
+  $('loadRuns').disabled = true;
+  status('Reading saved runs…');
+  try {
+    const data = await api('/api/eval/runs?root=' + encodeURIComponent($('resultsRoot').value.trim()));
+    if (version !== VERSION) return;
+    $('resultsRoot').value = data.root;
+    RUNS = data.runs;
+    MODELS = [...new Set(RUNS.map(run => run.model))].sort();
+    SELECTED_MODELS = SELECTED_MODELS.filter(model => MODELS.includes(model));
+    SELECTED_RUNS.clear(); renderModels();
+    if (!RUNS.length) $('model').firstChild.textContent = 'No saved evaluation runs found';
+    updateTasks();
+    $('browser').hidden = true; $('metricsSection').hidden = true;
+    status(`${MODELS.length} models · ${RUNS.length} runs loaded` + (data.errors.length ? ' · ' + data.errors.join('; ') : ''), !!data.errors.length);
+  } catch (error) { status(error.message, true); }
+  finally { $('loadRuns').disabled = false; }
+}
+function renderMetrics(runs, task) {
+  $('metricsSection').hidden = false;
+  const metrics = [...new Set(runs.flatMap(run => Object.keys(run.metrics[task] || {})))];
+  const table = node('table'), head = node('tr');
+  head.appendChild(node('th', 'Model / run'));
+  for (const metric of metrics) head.appendChild(node('th', metric));
+  table.appendChild(head);
+  for (const run of runs) {
+    const row = node('tr'), label = node('td', `${modelName(run.model)}\n${run.date}`); label.title = run.model; row.appendChild(label);
+    for (const metric of metrics) row.appendChild(node('td', pretty((run.metrics[task] || {})[metric] ?? '—')));
+    if (!metrics.length) row.appendChild(node('td', 'No aggregate metric saved for this task'));
+    table.appendChild(row);
+  }
+  $('metrics').replaceChildren(table);
+}
+async function compare() {
+  if (!selection().length || !$('task').value) return;
+  stopPlayback(); const version = ++VERSION;
+  CONTEXT = {root:$('resultsRoot').value.trim(),runs:selection(),task:$('task').value,cache_root:$('cacheRoot').value.trim()};
+  status('Aligning samples…'); $('compare').disabled = true;
+  try {
+    const data = await api('/api/eval/compare', CONTEXT);
+    if (version !== VERSION) return;
+    ROWS = data.rows; ACTIVE_KEY = null;
+    renderMetrics(data.runs, CONTEXT.task);
+    $('browser').hidden = false; $('doc').hidden = true; $('columns').replaceChildren();
+    renderList(); status(`${ROWS.length} samples · ${data.runs.length} runs`);
+    const first = filteredRows()[0]; if (first) await selectSample(first.key);
+  } catch (error) { status(error.message, true); }
+  finally { updateRunChoices(); }
+}
+function filteredRows() {
+  const query = $('search').value.toLowerCase();
+  return ROWS.filter(row => (!$('differences').checked || row.different) && `${row.label} ${row.question}`.toLowerCase().includes(query));
+}
+function renderList() {
+  const rows = filteredRows(); $('sampleCount').textContent = `${rows.length}/${ROWS.length}`;
+  $('sampleList').replaceChildren(...rows.map(row => {
+    const button = node('button', row.label, 'sample-button' + (row.key === ACTIVE_KEY ? ' active' : ''));
+    button.appendChild(node('small', `${row.present}/${CONTEXT.runs.length} runs${row.different ? ' · differs' : ''}`));
+    if (row.question) button.appendChild(node('small', row.question));
+    button.onclick = () => selectSample(row.key); return button;
+  }));
+  if (!rows.length) $('sampleList').textContent = ROWS.length ? 'No matching samples.' : 'No sample logs saved for this task.';
+}
+function metricsPayload(sample) {
+  return Object.fromEntries(Object.entries(sample).filter(([key]) => !['doc','doc_id','doc_hash','target','resps','filtered_resps'].includes(key)));
+}
+function addEvents(parent, payload) {
+  const entries = [];
+  function visit(value) {
+    if (!value || typeof value !== 'object') return;
+    if (value.role && value.content !== undefined) entries.push({time:value.time,role:value.role,text:value.content});
+    else if (value.response !== undefined && value.realtime !== undefined) entries.push({time:value.realtime,role:'round output',text:value.response});
+    else if (value.pred !== undefined && value.timestamp !== undefined) entries.push({time:value.timestamp,role:value.question || 'answer',text:value.pred});
+    for (const child of Object.values(value)) if (child && typeof child === 'object') visit(child);
+  }
+  visit(payload);
+  if (!entries.length) return;
+  const details = node('details'); details.open = true;
+  details.appendChild(node('summary', 'Saved timed dialogue / round outputs'));
+  const events = node('div', undefined, 'events');
+  for (const entry of entries) {
+    const event = node('div', undefined, 'event');
+    event.append(node('div', `${entry.time ?? '—'} · ${entry.role}`, 'muted'), node('pre', pretty(entry.text)));
+    events.appendChild(event);
+  }
+  details.appendChild(events); parent.appendChild(details);
+}
+async function selectSample(key) {
+  stopPlayback(); const version = ++VERSION;
+  ACTIVE_KEY = key; renderList(); status('Loading sample and cache index…');
+  $('columns').replaceChildren();
+  try {
+    const data = await api('/api/eval/sample', {...CONTEXT,key,cache_root:$('cacheRoot').value.trim()});
+    if (version !== VERSION) return;
+    const sample = data.columns.find(column => column.sample)?.sample;
+    $('doc').hidden = !sample;
+    if (sample) {
+      const doc = sample.doc || {};
+      $('doc').replaceChildren(node('h2', 'Question / reference'), node('pre', doc.question || ''), node('div', 'Reference answer', 'muted'), node('pre', pretty(sample.target || doc.answer || doc.ground_truth_output || '')));
+      if (doc.options) $('doc').append(node('div','Options','muted'),node('pre',pretty(doc.options)));
+      const details = node('details'); details.append(node('summary','Saved document'),node('pre',pretty(doc))); $('doc').appendChild(details);
+    }
+    for (const column of data.columns) {
+      const panel = node('div', undefined, 'column'), title = node('h2', modelName(column.model)); title.title = column.model;
+      panel.append(title,node('div',column.date,'muted'));
+      $('columns').appendChild(panel);
+      if (!column.sample) { panel.appendChild(node('pre','Sample missing from this run.','muted')); continue; }
+      const payload = metricsPayload(column.sample);
+      const rounds = Object.values(payload).some(value => value && typeof value === 'object' && (value.test_info || value.qa));
+      const response = column.sample.filtered_resps ?? column.sample.resps;
+      panel.append(node('div','Saved model output','muted'),node('pre',rounds || response?.every(value=>value == null) ? '(see saved round outputs below)' : pretty(response),'answer'));
+      addEvents(panel,payload);
+      const details = node('details'); details.append(node('summary','Saved scores / result record'),node('pre',pretty(payload))); panel.appendChild(details);
+      if (column.media.length) setupPreview(panel,column.media,version,column.sample.doc || {});
+      else panel.appendChild(node('div','No matching eval codec cache found. Set the cache root above if it moved.','muted'));
+    }
+    status('Sample loaded');
+  } catch (error) { if (version === VERSION) status(error.message,true); }
+}
+function setupPreview(parent, media, version, doc) {
+  const box = node('div',undefined,'preview'); box.appendChild(node('h2','Eval codec frames'));
+  const clipSelect = node('select'); clipSelect.setAttribute('aria-label','Cached video');
+  media.forEach((entry,i)=>{const opt=node('option',entry.source);opt.value=String(i);clipSelect.appendChild(opt);});
+  clipSelect.style.maxWidth='100%'; box.appendChild(clipSelect);
+  box.appendChild(node('div','Kept patches from eval cache; dropped patches are dark.','muted'));
+  const controls=node('div',undefined,'controls'),prev=node('button','← Second'),next=node('button','Second →'),select=node('select'),jump=node('input'),go=node('button','Go');
+  select.setAttribute('aria-label','Preview second'); jump.type='number';jump.min='0';jump.step='1';jump.className='number';jump.setAttribute('aria-label','Jump to second');
+  controls.append(prev,select,next,jump,go);box.appendChild(controls);
+  const info=node('div','','muted'),canvas=node('canvas'),scrub=node('input'),play=node('button','▶ Play second');scrub.type='range';scrub.min='0';scrub.setAttribute('aria-label','Frame in second');
+  box.append(info,canvas,scrub,play);parent.appendChild(box);
+  let metadata,sec=0,frames=[],sprite=null,offset=0,request=0,timer=null,path='';
+  function stop(){if(timer!==null){clearInterval(timer);TIMERS.delete(timer);}timer=null;play.textContent='▶ Play second';}
+  function draw(index){
+    offset=Math.max(0,Math.min(frames.length-1,index));scrub.value=String(offset);
+    if(!frames.length)return;
+    info.textContent=`${sec}–${sec+1}s · ${frames.length} frames · frame ${offset+1}/${frames.length} · ${frames[offset].pts.toFixed(3)}s · ${frames[offset].patches} kept patches`;
+    if(!sprite)return;
+    const height=sprite.height/frames.length;canvas.width=sprite.width;canvas.height=height;
+    canvas.getContext('2d').drawImage(sprite,0,offset*height,sprite.width,height,0,0,sprite.width,height);
+  }
+  async function showSecond(value){
+    if(!metadata || version!==VERSION || !Number.isFinite(value))return;
+    stop();sec=Math.max(0,Math.min(metadata.seconds.length-1,Math.floor(value)));select.value=String(sec);jump.value=String(sec);
+    frames=metadata.seconds[sec].frames;sprite=null;const current=++request;
+    prev.disabled=sec===0;next.disabled=sec===metadata.seconds.length-1;scrub.max=String(Math.max(0,frames.length-1));scrub.disabled=frames.length<2;play.disabled=true;
+    canvas.hidden=!frames.length;canvas.getContext('2d').clearRect(0,0,canvas.width,canvas.height);
+    if(!frames.length){info.textContent=`${sec}–${sec+1}s · no cached frames`;return;}
+    draw(0);info.textContent+=' · loading…';
+    const img=new Image();
+    img.onload=()=>{if(current!==request || version!==VERSION)return;sprite=img;draw(0);play.disabled=frames.length<2;};
+    img.onerror=()=>{if(current===request && version===VERSION)info.textContent+=' · preview failed';};
+    img.src='/api/eval/preview?path='+encodeURIComponent(path)+'&second='+sec;
+  }
+  async function loadClip(){
+    stop();metadata=null;const current=++request;path=media[Number(clipSelect.value)].path;info.textContent='Reading cache timing…';
+    try{
+      const data=await api('/api/eval/cache?path='+encodeURIComponent(path));
+      if(current!==request || version!==VERSION)return;metadata=data;
+      select.replaceChildren(...data.seconds.map(window=>{const opt=node('option',`${window.second}–${window.second+1}s · ${window.frames.length} frames`);opt.value=String(window.second);return opt;}));
+      jump.max=String(data.seconds.length-1);
+      let initial=0;
+      if(doc.time_stamp)initial=String(doc.time_stamp).split(':').reduce((total,part)=>total*60+Number(part),0);
+      else if(CONTEXT.task.startsWith('ovo_'))initial=data.seconds.length-1;
+      showSecond(initial);
+    }catch(error){if(version===VERSION)info.textContent=error.message;}
+  }
+  prev.onclick=()=>showSecond(sec-1);next.onclick=()=>showSecond(sec+1);select.onchange=()=>showSecond(Number(select.value));go.onclick=()=>showSecond(parseInt(jump.value,10));
+  jump.onkeydown=e=>{if(e.key==='Enter')go.click();};scrub.oninput=()=>{stop();draw(Number(scrub.value));};
+  play.onclick=()=>{if(timer!==null){stop();return;}draw(0);play.textContent='⏸ Pause';timer=setInterval(()=>{if(offset>=frames.length-1){stop();return;}draw(offset+1);},250);TIMERS.add(timer);};
+  clipSelect.onchange=loadClip;loadClip();
+}
+$('loadRuns').onclick=loadRuns;$('compare').onclick=compare;
+$('model').onchange=()=>{if(!$('model').value)return;SELECTED_MODELS.push($('model').value);clearComparison();renderModels();updateTasks();};
+$('task').onchange=()=>{clearComparison();updateRunChoices();};
+$('resultsRoot').onkeydown=e=>{if(e.key==='Enter')loadRuns();};
+$('search').oninput=renderList;$('differences').onchange=renderList;
+</script>
+</body>
+</html>

@@ -197,7 +197,7 @@ def _read_codec_cache(target: str) -> CodecVideo:
         frame_pts = handle.get_tensor("frame_pts").tolist()
         counts = handle.get_tensor("frame_patch_counts").tolist()
         grids = handle.get_tensor("source_grid_hw").tolist()
-    expanded = patches.unsqueeze(1).expand(-1, 2, -1, -1, -1).to(torch.float32).contiguous()
+    expanded = patches.unsqueeze(1).expand(-1, 2, -1, -1, -1)
     return CodecVideo(
         patches=expanded,
         positions=positions.to(torch.long),
@@ -244,8 +244,15 @@ def _preprocess(path: str, codec_config: dict[str, Any]) -> CodecVideo:
     args = codec_args(codec_config, _video_duration(path))
     try:
         result = run_preinfer_memory(path, **args)
-    except RuntimeError:
-        result = run_preinfer_memory(path, **{**args, "disable_target_only": True})
+    except RuntimeError as exc:
+        if "no canvases produced" in str(exc) and args["group_size"] == args["images_per_group"]:
+            return _preprocess_short_full_video(path, args)
+        try:
+            result = run_preinfer_memory(path, **{**args, "disable_target_only": True})
+        except RuntimeError as retry_exc:
+            if "no canvases produced" in str(retry_exc) and args["group_size"] == args["images_per_group"]:
+                return _preprocess_short_full_video(path, args)
+            raise
     grid_h, grid_w = (int(value) for value in result.summary["hb_wb"])
     canvases = np.asarray(result.canvases_rgb).transpose(0, 3, 1, 2)
     source_positions = np.asarray(result.src_patch_positions)
@@ -290,6 +297,45 @@ def _preprocess(path: str, codec_config: dict[str, Any]) -> CodecVideo:
         frame_pts=[(frame_id - first) / fps for frame_id in frame_ids],
         frame_patch_counts=counts,
         source_grid_hw=[(grid_h, grid_w)] * len(frame_ids),
+    )
+
+
+def _preprocess_short_full_video(path: str, args: dict[str, Any]) -> CodecVideo:
+    from codec_selector.core.config import BitcostReadinessConfig
+    from codec_selector.core.frame_ops import prepare_frames, resolve_prepared_frame_geometry
+    from codec_selector.core.probe import probe_video
+    from codec_selector.plugins.samplers.basic import sample_frames
+    from codec_selector.codec_patch_gop.video_processor import cv_reader_fetch_bitcost
+
+    config = BitcostReadinessConfig(
+        video=path, out_dir="", **{key: value for key, value in args.items() if key != "thread_count"}
+    ).normalized()
+    meta = probe_video(path)
+    frame_ids, _ = sample_frames(meta, config)
+    frame_ids = list(dict.fromkeys(frame_ids))
+    if len(frame_ids) >= config.group_size:
+        raise RuntimeError("no canvases produced for a complete full-frame group")
+    geometry = dict(patch=config.patch, max_dim=config.max_dim,
+                    block_size=config.block_size, max_pixels=config.max_pixels)
+    *_, height, width = resolve_prepared_frame_geometry(meta.height, meta.width, **geometry)
+    items = cv_reader_fetch_bitcost(path, frame_ids, bitcost_grid=config.bitcost_grid,
+                                   export_pixels=1, out_w=width, out_h=height)
+    frames, *_ = prepare_frames([item["pixels"] for item in items], **geometry)
+    pixels = torch.from_numpy(np.stack(frames)[..., ::-1].copy()).permute(0, 3, 1, 2)
+    grid_h, grid_w = pixels.shape[-2] // config.patch, pixels.shape[-1] // config.patch
+    block = config.block_size
+    patches = pixels.reshape(len(frames), 3, grid_h // block, block, config.patch,
+                             grid_w // block, block, config.patch)
+    patches = patches.permute(0, 2, 5, 3, 6, 1, 4, 7).reshape(-1, 3, config.patch, config.patch)
+    positions = [(ordinal, h + dh, w + dw) for ordinal in range(len(frames))
+                 for h in range(0, grid_h, block) for w in range(0, grid_w, block)
+                 for dh in range(block) for dw in range(block)]
+    return CodecVideo(
+        patches=patches.unsqueeze(1).expand(-1, 2, -1, -1, -1).float().contiguous(),
+        positions=torch.tensor(positions, dtype=torch.long),
+        frame_pts=[(frame_id - frame_ids[0]) / meta.fps for frame_id in frame_ids],
+        frame_patch_counts=[grid_h * grid_w] * len(frames),
+        source_grid_hw=[(grid_h, grid_w)] * len(frames),
     )
 
 

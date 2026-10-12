@@ -172,3 +172,4 @@ outputs/
 # Weights & Biases run logs
 wandb/
 work/
+results
