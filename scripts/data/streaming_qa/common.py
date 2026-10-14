@@ -36,7 +36,7 @@ TASKS = ("A", "B", "C", "caption")
 
 
 def video_key(video_path: str) -> str:
-    """Stable per-source-video key, matching codec_prep's ``_video_key``."""
+    """Stable per-source-video key."""
     return hashlib.sha1(video_path.encode("utf-8")).hexdigest()[:16]
 
 

@@ -45,20 +45,10 @@ to group their logs under the same run directory.
 The codec pipeline replaces dense video frames with codec-selected sparse
 patches restored to their original frame and spatial coordinates.
 
-### 1. Preprocess codec assets
+Training reads source parquet rows and runs the codec and audio extraction on
+the fly, keeping sparse patches in memory.
 
-The codec wheel returns arrays in memory. The script restores sparse patches,
-extracts audio, and writes safetensors directly without image or NPY files:
-
-```bash
-bash scripts/data/codec_prep/run_codec_prep.sh \
-  VIDEO_LIST DATA_FOLDER PROCESSOR_NAME 32 2 10
-```
-
-The output contains `assets_index.parquet`, `assets_metadata.json`, per-task
-failure logs, worker indexes, and `shards/*.safetensors`.
-
-### 2. Prepare the initialized 8B checkpoint
+### 1. Prepare the initialized 8B checkpoint
 
 ```bash
 .venv/bin/python scripts/models/prepare_aero_realtime_codec.py \
@@ -68,7 +58,7 @@ failure logs, worker indexes, and `shards/*.safetensors`.
   --output_dir /sn-post/kckczhang/checkpoints/aero-realtime-codec-8B-init
 ```
 
-### 3. Run the 10-step debug training
+### 2. Run the 10-step debug training
 
 ```bash
 bash scripts/train/launch.sh codec

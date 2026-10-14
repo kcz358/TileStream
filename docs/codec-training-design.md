@@ -3,7 +3,7 @@
 ## Status
 
 This document describes the current codec training implementation. The
-in-memory codec API, on-the-fly dataset path, and direct safetensors writer have
+in-memory codec API and on-the-fly dataset path have
 been exercised with real video inputs. Sparse ViT frame parallelism and
 codec-aware MFU accounting are experimental until validated by a multi-GPU
 training run.
@@ -13,8 +13,7 @@ training run.
 - Preserve Aero Realtime text and audio behavior while replacing dense video
   frames with codec-selected sparse patches.
 - Avoid JPEG, NPY, and per-video JSON intermediates.
-- Support on-the-fly decoding and reusable safetensors assets through the same
-  processor and model contract.
+- Decode video and audio on the fly into the sparse processor and model contract.
 - Preserve original frame and spatial coordinates.
 - Balance variable per-frame ViT work across ranks.
 - Report MFU including sparse vision work.
@@ -36,17 +35,11 @@ Source parquet row
     v
 AeroRealtimeCodecIterableDataset
     |
-    +-- on_the_fly
-    |      source video
-    |        -> codec_video_prep.run_preinfer_memory
-    |        -> canvas arrays, source positions, frame IDs
-    |        -> sparse source-frame patches in memory
-    |        -> decoded clip audio
-    |
-    +-- safetensors
-           asset index and tensor shard
-             -> sparse tensors and full-track audio
-             -> clip audio slice
+    -> source video
+    -> codec_video_prep.run_preinfer_memory
+    -> canvas arrays, source positions, frame IDs
+    -> sparse source-frame patches in memory
+    -> decoded clip audio
     |
     v
 AeroRealtimeCodecDataProcessor
@@ -64,8 +57,8 @@ AeroRealtimeCodecForConditionalGeneration
     -> Aero/Qwen3-VL language model
 ```
 
-Both dataset backends converge at `process_prepared()`. Backend-specific logic
-must not leak into the processor, collator, or model.
+The dataset passes in-memory sparse tensors and audio to `process_prepared()`.
+Media decoding stays separate from the processor, collator, and model.
 
 ## Codec wheel contract
 
@@ -115,9 +108,8 @@ without pairing different source frames.
 
 ## Audio semantics
 
-The on-the-fly backend decodes the requested clip. The safetensors backend
-stores the whole waveform and slices it during training. Both paths use the
-Aero processor sampling rate and feature extractor.
+The dataset decodes the requested audio clip on the fly using the Aero
+processor sampling rate and feature extractor.
 
 Rows with `user_audio` mix it into the base video track. In the current Stage 1
 mixture, every row in these sources has user audio:
@@ -127,19 +119,19 @@ mixture, every row in these sources has user audio:
 
 Remove those datasets from an experiment YAML when user audio is not desired.
 
-## Dataset backends
-
-### On-the-fly
+## On-the-fly dataset
 
 ```yaml
 dataset_config:
-  dataset_type: aero_realtime_codec_iterable
+  dataset_type: aero_realtime_stream_iterable
   dataset_format: yaml
   extra_kwargs:
     codec_backend: on_the_fly
     codec:
       frame_sampling_mode: fps
       sample_fps: 30
+      fps_strategy: max_frames
+      max_frames: 4096
       grouping_mode: fixed
       group_size: 32
       images_per_group: 2
@@ -152,28 +144,40 @@ This avoids preprocessing storage and permits per-experiment codec settings.
 Its cost is variable CPU decode and bitcost extraction during training. Frame
 parallelism balances GPU ViT work, not DataLoader CPU work.
 
-### Safetensors
+`fps_strategy: max_frames` uses `min(sample_fps, max_frames / clip_duration)`.
+The FPS remains fractional when necessary. `max_frames` limits sampled frames;
+the visual token count also depends on spatial resolution and `retain_ratio`.
+Audio and text consume additional tokens. A null `max_frames` leaves FPS fixed.
+The cap uses the wheel's source-frame window duration and accounts for
+floating-point rounding at fractional clip boundaries.
 
-The offline writer calls the same memory API and writes tensors directly:
+`fps_strategy: legacy_duration` uses the existing `sample_fps_by_duration` tiers
+and ignores `max_frames`. The training config retains those tiers for legacy
+runs. Older configs with tiers and no `max_frames` keep using the legacy policy.
 
-```bash
-bash scripts/data/codec_prep/run_codec_prep.sh \
-  VIDEO_LIST DATA_FOLDER PROCESSOR_NAME 32 2 10
+Video URL `video_start` / `video_end` bounds are passed to the wheel as `start`
+and `end`. Both FPS selection and token allocation apply to that clip. Frame
+timestamps are relative to the requested start, matching the audio clip and
+text schedule. An omitted end processes the remainder of the video.
+
+With `codec-video-prep >= 0.2.9`, set these fields under
+`dataset_config.extra_kwargs.codec` to enable motion scoring and a video-wide
+visual token budget:
+
+```yaml
+score_source: bitcost_mv
+retain_ratio: 0.30
+motion_weight: 0.5
+motion_compensate: median
 ```
 
-```text
-DATA_FOLDER/
-├── assets_index.parquet
-├── assets_metadata.json
-├── failures-<task>.jsonl
-├── index-<task>-w<worker>.jsonl
-└── shards/
-    └── shard-<task>-w<worker>-<sequence>.safetensors
-```
-
-Each video owns one tensor prefix. The asset index maps absolute video paths to
-shards and prefixes. Shards are written to a temporary path, reopened for
-validation, and atomically renamed.
+`score_source` accepts `bitcost` or `bitcost_mv`; `motion_compensate` accepts
+`median` or `none`. `retain_ratio` budgets complete blocks across unique sampled
+frames at the prepared resolution, including each group's full-frame anchor.
+Groups compete for the remaining tokens, so their retained counts can differ.
+A ratio below the anchor cost raises an error. `retain_ratio: null` keeps fixed
+canvases per group, and the default `score_source: bitcost` keeps legacy scoring.
+The processor and model consume the same sparse tensors in either mode.
 
 ## Frame parallelism
 
@@ -234,7 +238,6 @@ optimizer step. Actual tokens depend on packing occupancy.
   skipped.
 - Missing bitcost output is a failed row.
 - Overlong samples are skipped when `filter_overlong` is enabled.
-- Offline preprocessing writes per-task failure JSONL files.
 - Codec failures never silently fall back to dense video.
 
 ## Performance diagnosis
@@ -253,7 +256,7 @@ separately. Aggregate step time alone cannot identify the bottleneck.
 ## Validation checklist
 
 1. The wheel returns pixels, bitcost-derived positions, and frame IDs.
-2. On-the-fly and safetensors paths produce identical sparse tensors.
+2. On-the-fly samples preserve the wheel's selected patches and frame timing.
 3. Video tokens equal `sum(frame_patch_counts) / block_size**2`.
 4. Frame-parallel outputs and gradients match the non-parallel path.
 5. Zero-frame ranks have valid all-to-all splits.
@@ -264,25 +267,24 @@ separately. Aggregate step time alone cannot identify the bottleneck.
 
 | Responsibility | Location |
 | --- | --- |
-| Dataset and backend selection | `src/aero_realtime/dataset/aero_realtime_codec/iterable.py` |
+| Dataset and on-the-fly decoding | `src/aero_realtime/dataset/aero_realtime_stream/iterable.py` |
 | Sequence construction | `src/aero_realtime/dataset/aero_realtime_codec/processor.py` |
 | Batch collation | `src/aero_realtime/dataset/aero_realtime_codec/collator.py` |
-| Sparse restore | `scripts/data/codec_prep/codec_adapter.py` |
+| Sparse restore | `src/aero_realtime/dataset/aero_realtime_stream/iterable.py` |
 | Sparse vision tower | `src/aero_realtime/models/aero_realtime_codec/modeling_sparse_vision.py` |
 | Frame parallel | `src/aero_realtime/models/aero_realtime_codec/sparse_vit_ops.py` |
 | Model integration | `src/aero_realtime/models/aero_realtime_codec/modeling_aero_realtime_codec.py` |
 | Monkey patches | `src/aero_realtime/models/aero_realtime_codec/monkey_patch.py` |
 | FLOPs estimate | `src/aero_realtime/models/aero_realtime_codec/flops.py` |
 | Codec FSDP2 trainer | `src/aero_realtime/trainer/fsdp2_trainer.py` |
-| Safetensors writer | `scripts/data/codec_prep/prepare.py` |
 | Launcher | `scripts/train/launch.sh` |
 
 ## Rules for future changes
 
-- Keep backend differences above `process_prepared()`.
+- Keep media decoding above `process_prepared()`.
 - Preserve original frame and spatial coordinates until MRoPE is built.
 - Treat complete merger blocks and complete frames as atomic units.
-- Do not add per-video small files to preprocessing.
+- Keep decoded sparse patches in memory.
 - Keep LMMs-Engine changes behind local registration, subclassing, or patches.
 - State whether a performance change targets CPU decode, GPU vision, LM
   compute, communication, or storage.

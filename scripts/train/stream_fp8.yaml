@@ -30,6 +30,9 @@ dataset_config:
     codec:
       frame_sampling_mode: fps
       sample_fps: 30
+      fps_strategy: max_frames
+      max_frames: 4096
+      # Used only with fps_strategy: legacy_duration.
       sample_fps_by_duration:
         - max_duration_sec: 120
           sample_fps: 30
@@ -41,6 +44,10 @@ dataset_config:
       grouping_mode: fixed
       group_size: 32
       images_per_group: 2
+      score_source: bitcost
+      retain_ratio: null
+      motion_weight: 0.5
+      motion_compensate: median
       patch_size: 16
       block_size: 2
       max_pixels: 360448

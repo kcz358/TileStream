@@ -1,21 +1,10 @@
 # coding=utf-8
-"""Iterable dataset over prepared codec assets or source videos.
-
-Assets are per-VIDEO: a safetensors prefix holds the video's sparse patches, its
-per-frame timing tables, and the WHOLE video's audio waveform (read from the
-video exactly like Aero Realtime does).  Several manifest rows can reference the
-same asset.
-
-The dataset slices the waveform to the row's clip and hands it to the processor,
-which runs the audio feature extractor and builds the chunked LM audio tokens.
-The default safetensors path never imports ``codec_video_prep`` or decodes
-videos.  The optional on-the-fly path reads the original parquet rows and
-builds the same processor inputs directly from the source video.
-"""
+"""Iterable dataset that decodes source video and audio on the fly."""
 
 from __future__ import annotations
 
 import json
+import math
 import os
 import random
 from dataclasses import dataclass
@@ -32,45 +21,25 @@ from lmms_engine.mapping_func import register_dataset
 from lmms_engine.utils.data_utils import DataUtilities
 
 
-def _load_parquet(path: str) -> List[Dict[str, Any]]:
-    import pyarrow.parquet as pq
-
-    return pq.read_table(path).to_pylist()
-
-
 @register_dataset("aero_realtime_stream_iterable")
 class AeroRealtimeStreamIterableDataset(AeroRealtimeIterableDataset):
-    """Yields processed stream samples from prepared video-level assets."""
+    """Yields processed stream samples from source videos."""
 
     def __init__(self, config) -> None:
         super().__init__(config)
 
     def _build_from_config(self) -> None:
         extra_kwargs = getattr(self.config, "extra_kwargs", {})
-        self.codec_backend = extra_kwargs.get("codec_backend", "safetensors")
-        if self.codec_backend not in ("safetensors", "on_the_fly"):
-            raise ValueError("codec_backend must be safetensors or on_the_fly")
+        if extra_kwargs.get("codec_backend", "on_the_fly") != "on_the_fly":
+            raise ValueError("codec_backend must be on_the_fly")
         self.codec_config = dict(extra_kwargs.get("codec", {}))
-        dataset_format = getattr(self.config, "dataset_format", "arrow")
-        if dataset_format == "yaml":
-            if not self.config.datasets:
-                raise ValueError("codec yaml datasets require inline datasets")
-            self.rows, self.data_folders = DataUtilities.load_inline_datasets(self.config.datasets)
-        elif dataset_format == "arrow":
-            data_root = getattr(self.config, "dataset_path", None)
-            if data_root is None:
-                raise ValueError("legacy codec arrow mode requires dataset_path")
-            manifest_path = os.path.join(data_root, "manifest.parquet")
-            if not os.path.exists(manifest_path):
-                raise FileNotFoundError(f"missing manifest: {manifest_path}")
-            self.rows = _load_parquet(manifest_path)
-            self.data_folders = [data_root] * len(self.rows)
-        else:
-            raise ValueError("codec dataset_format must be yaml or legacy arrow")
+        if self.config.dataset_format != "yaml":
+            raise ValueError("codec dataset_format must be yaml")
+        if not self.config.datasets:
+            raise ValueError("codec yaml datasets require inline datasets")
+        self.rows, self.data_folders = DataUtilities.load_inline_datasets(self.config.datasets)
 
     def __iter__(self) -> Iterator[Dict[str, Any]]:
-        from safetensors.torch import load_file
-
         indices = list(range(len(self.rows)))
         if self.config.shuffle:
             random.Random(self.config.data_seed).shuffle(indices)
@@ -81,7 +50,6 @@ class AeroRealtimeStreamIterableDataset(AeroRealtimeIterableDataset):
         if worker_info is not None:
             indices = indices[worker_info.id :: worker_info.num_workers]
 
-        shard_cache: Dict[str, Dict[str, torch.Tensor]] = {}
         packer = None
         if self.config.packing:
             packer = build_online_packer(
@@ -98,44 +66,16 @@ class AeroRealtimeStreamIterableDataset(AeroRealtimeIterableDataset):
             index = indices[self.cur_idx]
             row = self.rows[index]
             data_folder = self.data_folders[index]
-            if self.codec_backend == "on_the_fly":
-                try:
-                    sample = self._process_on_the_fly(row, data_folder)
-                except Exception as error:
-                    print(
-                        f"[codec-on-the-fly] skipping row {index}: "
-                        f"{type(error).__name__}: {error}",
-                        flush=True,
-                    )
-                    self.cur_idx += 1
-                    continue
-            else:
-                shard_rel = row["tensor_shard"]
-                shard_path = shard_rel if os.path.isabs(shard_rel) else os.path.join(data_folder, shard_rel)
-                if shard_path not in shard_cache:
-                    shard_cache = {shard_path: load_file(shard_path)}
-                shard = shard_cache[shard_path]
-                p = row["tensor_prefix"]
-                waveform = shard[f"{p}.audio_waveform"]
-                waveform = _slice_waveform(
-                    waveform,
-                    int(row.get("audio_sampling_rate") or 16000),
-                    float(row.get("clip_start_sec") or 0.0),
-                    float(row.get("clip_end_sec") or 0.0),
+            try:
+                sample = self._process_on_the_fly(row, data_folder)
+            except Exception as error:
+                print(
+                    f"[codec-on-the-fly] skipping row {index}: "
+                    f"{type(error).__name__}: {error}",
+                    flush=True,
                 )
-                sample = self.processor.process_prepared(
-                    messages_json=row["messages_json"],
-                    realtime=bool(row["realtime"]),
-                    sparse_patches=shard[f"{p}.patches"],
-                    sparse_positions=shard[f"{p}.patch_positions"],
-                    frame_pts=shard[f"{p}.frame_pts"].tolist(),
-                    frame_patch_counts=shard[f"{p}.frame_patch_counts"].tolist(),
-                    frame_grid_hw=shard[f"{p}.frame_grid_hw"].tolist(),
-                    frame_gop_ids=shard[f"{p}.frame_gop_ids"].tolist(),
-                    audio_waveform=waveform,
-                    audio_sampling_rate=int(row.get("audio_sampling_rate") or 16000),
-                    text_hz=row.get("text_hz"),
-                )
+                self.cur_idx += 1
+                continue
             self.cur_idx += 1
             if packer is None:
                 yield sample
@@ -167,8 +107,9 @@ class AeroRealtimeStreamIterableDataset(AeroRealtimeIterableDataset):
             or row.get("duration")
             or 0.0
         )
-        sparse = preprocess_video(video_path, self.codec_config, duration)
-        sparse = _slice_sparse_video(sparse, clip_start, clip_end)
+        sparse = preprocess_video(
+            video_path, self.codec_config, duration, start=clip_start, end=clip_end
+        )
         sampling_rate = int(self.processor.sampling_rate)
         clip_duration = clip_end - clip_start if clip_end is not None else None
         waveform = AeroRealtimeIterableDataset._extract_audio_from_video(
@@ -203,27 +144,6 @@ class AeroRealtimeStreamIterableDataset(AeroRealtimeIterableDataset):
     @staticmethod
     def _probe_video_duration(video_path: str) -> Optional[float]:
         return AeroRealtimeIterableDataset._probe_video_duration(video_path)
-
-
-def _slice_waveform(
-    waveform: torch.Tensor,
-    sampling_rate: int,
-    clip_start_sec: float,
-    clip_end_sec: float,
-) -> torch.Tensor:
-    """Slice a whole-track waveform to ``[clip_start_sec, clip_end_sec]``.
-
-    ``clip_end_sec <= 0`` means "to the end".
-    """
-    total = int(waveform.numel())
-    start = max(0, int(round(float(clip_start_sec) * int(sampling_rate))))
-    if clip_end_sec is None or float(clip_end_sec) <= 0:
-        end = total
-    else:
-        end = min(total, int(round(float(clip_end_sec) * int(sampling_rate))))
-    if end <= start:
-        return waveform
-    return waveform[start:end]
 
 
 def _messages(row: Dict[str, Any]) -> Tuple[List[Dict[str, Any]], str]:
@@ -267,10 +187,18 @@ def _is_realtime(messages: List[Dict[str, Any]]) -> bool:
     )
 
 
-def _codec_args(config: Dict[str, Any], duration: float) -> Dict[str, Any]:
+def _codec_args(
+    config: Dict[str, Any], duration: float, *, sampling_duration: Optional[float] = None
+) -> Dict[str, Any]:
     sample_fps = float(config.get("sample_fps", 30.0))
     schedule = config.get("sample_fps_by_duration")
-    if schedule:
+    max_frames = config.get("max_frames")
+    strategy = config.get(
+        "fps_strategy", "legacy_duration" if schedule and max_frames is None else "max_frames"
+    )
+    if strategy not in ("max_frames", "legacy_duration"):
+        raise ValueError("fps_strategy must be max_frames or legacy_duration")
+    if strategy == "legacy_duration" and schedule:
         for tier in schedule:
             maximum = tier.get("max_duration_sec")
             if maximum is None or duration <= float(maximum):
@@ -278,7 +206,21 @@ def _codec_args(config: Dict[str, Any], duration: float) -> Dict[str, Any]:
                 break
         else:
             raise ValueError("sample_fps_by_duration requires a final open-ended tier")
-    return {
+    if not math.isfinite(sample_fps) or sample_fps <= 0:
+        raise ValueError("sample_fps must be finite and positive")
+    if strategy == "max_frames" and max_frames is not None:
+        if not math.isfinite(float(max_frames)) or float(max_frames) < 1 or int(max_frames) != float(max_frames):
+            raise ValueError("max_frames must be a positive integer")
+        if config.get("frame_sampling_mode", "fps") != "fps":
+            raise ValueError("max_frames requires frame_sampling_mode=fps")
+        if not math.isfinite(duration) or duration <= 0:
+            raise ValueError("max_frames requires a finite positive video duration")
+        budget_duration = duration if sampling_duration is None else sampling_duration
+        if not math.isfinite(budget_duration) or budget_duration <= 0:
+            raise ValueError("max_frames requires a finite positive sampling duration")
+        capped_fps = math.nextafter(int(max_frames) / budget_duration, 0.0)
+        sample_fps = min(sample_fps, capped_fps)
+    codec = {
         "frame_sampling_mode": str(config.get("frame_sampling_mode", "fps")),
         "sample_fps": sample_fps,
         "grouping_mode": str(config.get("grouping_mode", "fixed")),
@@ -291,13 +233,51 @@ def _codec_args(config: Dict[str, Any], duration: float) -> Dict[str, Any]:
         "thread_count": int(config.get("thread_count", 1)),
         "decode_backend": str(config.get("decode_backend", "cv_reader_pixels")),
     }
+    if "score_source" in config:
+        codec["score_source"] = str(config["score_source"])
+    if "retain_ratio" in config:
+        ratio = config["retain_ratio"]
+        codec["retain_ratio"] = float(ratio) if ratio is not None else None
+    if "motion_weight" in config:
+        codec["motion_weight"] = float(config["motion_weight"])
+    if "motion_compensate" in config:
+        codec["motion_compensate"] = str(config["motion_compensate"])
+    return codec
 
 
-def preprocess_video(video_path: str, config: Dict[str, Any], duration: float):
+def preprocess_video(
+    video_path: str,
+    config: Dict[str, Any],
+    duration: float,
+    *,
+    start: float = 0.0,
+    end: Optional[float] = None,
+):
     import numpy as np
     from codec_video_prep import run_preinfer_memory
 
-    codec = _codec_args(config, duration)
+    if not math.isfinite(start) or start < 0 or (
+        end is not None and (not math.isfinite(end) or end <= start)
+    ):
+        raise ValueError("video bounds must be finite with 0 <= start < end")
+    clip_end = min(end, duration) if end is not None and duration > 0 else end
+    clip_duration = (clip_end if clip_end is not None else duration) - start
+    if (end is not None or duration > 0) and clip_duration <= 0:
+        raise ValueError("video bounds select an empty clip")
+    sampling_duration = None
+    if config.get("max_frames") is not None and config.get("fps_strategy") != "legacy_duration":
+        from codec_selector.core.probe import probe_video
+
+        meta = probe_video(video_path)
+        if not math.isfinite(meta.fps) or meta.fps <= 0 or meta.total_frames <= 0:
+            raise ValueError("max_frames requires valid source FPS and frame count")
+        first_frame = min(meta.total_frames, math.ceil(start * meta.fps))
+        end_frame = min(meta.total_frames, math.ceil(clip_end * meta.fps)) if clip_end is not None else meta.total_frames
+        sampling_duration = (end_frame - first_frame) / meta.fps
+    codec = _codec_args(config, clip_duration, sampling_duration=sampling_duration)
+    if start > 0 or end is not None:
+        codec["start"] = start
+        codec["end"] = clip_end
     try:
         result = run_preinfer_memory(video_path, **codec)
     except RuntimeError:
@@ -308,28 +288,31 @@ def preprocess_video(video_path: str, config: Dict[str, Any], duration: float):
     group_specs = result.summary.get("group_specs") or []
     gop_ids = [None] * len(frame_ids)
     for group_idx, group in enumerate(group_specs):
-        start, end = int(group["start"]), int(group["end"])
+        group_start, group_end = int(group["start"]), int(group["end"])
         gop_id = int(group.get("group_idx", group_idx))
-        if start < 0 or end > len(gop_ids) or start >= end:
-            raise ValueError(f"invalid codec GOP frame range: {(start, end)}")
-        for frame_index in range(start, end):
+        if group_start < 0 or group_end > len(gop_ids) or group_start >= group_end:
+            raise ValueError(f"invalid codec GOP frame range: {(group_start, group_end)}")
+        for frame_index in range(group_start, group_end):
             if gop_ids[frame_index] is not None:
                 raise ValueError(f"overlapping codec GOP range at frame {frame_index}")
             gop_ids[frame_index] = gop_id
     if any(gop_id is None for gop_id in gop_ids):
         raise ValueError("codec result is missing GOP metadata for sampled frames")
 
-    return _restore_sparse_frames(
+    sparse = _restore_sparse_frames(
         canvases=np.asarray(result.canvases_rgb).transpose(0, 3, 1, 2),
         src_positions=result.src_patch_positions,
         frame_ids=frame_ids,
-        frame_pts=_frame_pts_from_ids(frame_ids, float(result.summary.get("fps") or 0.0)),
+        frame_pts=_frame_pts_from_ids(
+            frame_ids, float(result.summary.get("fps") or 0.0), origin=0.0
+        ),
         grid_hw=[(grid_h, grid_w)] * len(frame_ids),
         gop_ids=gop_ids,
         images_per_group=int(codec["images_per_group"]),
         patch_size=int(codec["patch"]),
         block_size=int(codec["block_size"]),
     )
+    return _slice_sparse_video(sparse, start, clip_end)
 
 
 def _slice_sparse_video(sparse, clip_start: float, clip_end: Optional[float]):
@@ -386,11 +369,15 @@ class _SparseVideo:
             raise ValueError("restored frame metadata lengths do not match")
 
 
-def _frame_pts_from_ids(frame_ids: List[int], fps: float) -> List[float]:
+def _frame_pts_from_ids(
+    frame_ids: List[int], fps: float, *, origin: Optional[float] = None
+) -> List[float]:
     if not frame_ids:
         return []
     effective_fps = fps if fps > 0 else 24.0
-    return [(int(frame_id) - int(frame_ids[0])) / effective_fps for frame_id in frame_ids]
+    if origin is None:
+        origin = int(frame_ids[0]) / effective_fps
+    return [int(frame_id) / effective_fps - origin for frame_id in frame_ids]
 
 
 def _restore_sparse_frames(

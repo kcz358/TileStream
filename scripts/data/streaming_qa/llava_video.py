@@ -30,7 +30,6 @@ from typing import Any, Dict, List, Optional
 
 _SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, _SCRIPT_DIR)
-sys.path.insert(0, os.path.dirname(_SCRIPT_DIR))  # scripts/data, for codec_prep
 _REPO_ROOT = os.path.abspath(os.path.join(_SCRIPT_DIR, "..", "..", ".."))
 if os.path.isdir(os.path.join(_REPO_ROOT, "src")):
     sys.path.insert(0, os.path.join(_REPO_ROOT, "src"))
@@ -937,6 +936,7 @@ def _load_video_inputs(video_path: str, duration: Optional[float]):
     import numpy as np
 
     from aero_realtime.dataset.aero_realtime_stream.iterable import (
+        AeroRealtimeStreamIterableDataset,
         _codec_args,
         _frame_pts_from_ids,
         _restore_sparse_frames,
@@ -974,15 +974,10 @@ def _load_video_inputs(video_path: str, duration: Optional[float]):
         patch_size=int(codec["patch"]),
         block_size=int(codec["block_size"]),
     )
-    from codec_prep.audio import build_clip_audio
-
-    waveform = build_clip_audio(
-        video_path=video_path,
+    dataset = object.__new__(AeroRealtimeStreamIterableDataset)
+    waveform = dataset._extract_audio_from_video(
+        video_path,
         target_sr=16000,
-        clip_start=0.0,
-        clip_end=None,
-        user_audio_entries=None,
-        data_folder=None,
     )
     return sparse, waveform
 
