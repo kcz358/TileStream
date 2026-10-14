@@ -1,5 +1,6 @@
 .git/
 .venv/
+.venv-eval/
 .venv_joyai/
 .vscode/
 logs/
@@ -9,3 +10,5 @@ temp/
 *.egg-info/
 docker/wheels/*
 !docker/wheels/*.whl
+!docker/wheels/torch2.11-cu130/
+!docker/wheels/torch2.11-cu130/*.whl

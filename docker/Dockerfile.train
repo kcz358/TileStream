@@ -1,4 +1,4 @@
-FROM nvidia/cuda:13.0.1-cudnn-devel-ubuntu24.04
+FROM nvidia/cuda:13.0.1-cudnn-devel-ubuntu24.04 AS train-base
 
 ENV DEBIAN_FRONTEND=noninteractive \
     VENV=/scratch/uv-venv \
@@ -6,38 +6,67 @@ ENV DEBIAN_FRONTEND=noninteractive \
     PATH=/scratch/uv-venv/bin:/root/.local/bin:$PATH
 
 # rdma-core / ibverbs are required by NCCL's IB transport.
-RUN apt-get update && apt-get install -y --no-install-recommends \
-        build-essential ca-certificates curl git \
-        ffmpeg \
+ARG UBUNTU_MIRROR=http://mirrors.tencentyun.com/ubuntu/
+RUN sed -i -E "s#https?://(archive|security).ubuntu.com/ubuntu/?#${UBUNTU_MIRROR}#g" \
+        /etc/apt/sources.list.d/ubuntu.sources \
+    && apt-get update && apt-get install -y --no-install-recommends \
+        build-essential ca-certificates curl git ninja-build \
+        ffmpeg libsndfile1 libgl1 libglib2.0-0 \
         ibverbs-providers ibverbs-utils libibverbs1 rdma-core \
     && rm -rf /var/lib/apt/lists/*
 
 RUN curl -LsSf https://astral.sh/uv/install.sh | sh
 
-RUN uv python install 3.13 \
-    && uv venv "$VENV" --python 3.13 --seed
+ARG PYPI_INDEX_URL=http://mirrors.tencentyun.com/pypi/simple
+ENV UV_DEFAULT_INDEX=${PYPI_INDEX_URL}
+
+RUN uv python install 3.12 \
+    && uv venv "$VENV" --python 3.12 --seed
+
+RUN printf '%s\n' \
+        'torch==2.11.0+cu130' \
+        'torchvision==0.26.0+cu130' \
+        'torchaudio==2.11.0+cu130' \
+        'torchcodec==0.17.0+cu130' \
+        'opencv-python==4.12.0.88' \
+        > /opt/train-constraints.txt
 
 RUN uv pip install --python "$VENV/bin/python" \
-        "torch==2.11.0" "torchvision==0.26.0" "torchaudio==2.11.0" \
-        --index-url https://download.pytorch.org/whl/cu130
+        --constraint /opt/train-constraints.txt \
+        torch torchvision torchaudio torchcodec \
+        --torch-backend cu130
 
-ARG LMMS_ENGINE_REF=aero-realtime
-RUN git clone -b "$LMMS_ENGINE_REF" \
-        https://github.com/EvolvingLMMs-Lab/lmms-engine.git \
-        /scratch/lmms-engine \
-    && uv pip install --python "$VENV/bin/python" -e "/scratch/lmms-engine[all]"
+FROM train-base
 
-RUN uv pip install --python "$VENV/bin/python" flash-linear-attention transformers==5.7.0 liger-kernel \
-    && uv pip install --python "$VENV/bin/python" torchcodec --index-url https://download.pytorch.org/whl/cu130
+COPY docker/wheels/torch2.11-cu130/*.whl /wheels/torch2.11-cu130/
+COPY docker/wheels/codec_video_prep-0.2.9-cp312-cp312-linux_x86_64.whl /wheels/
 
-# opencv 4.13 bundles a FIPS-enabled OpenSSL 1.1.1k that aborts on FIPS-enabled hosts.
-RUN uv pip install --python "$VENV/bin/python" --force-reinstall --no-deps "opencv-python==4.12.0.88"
+WORKDIR /scratch/aero-realtime
+COPY pyproject.toml README.md ./
+COPY src/ ./src/
+COPY scripts/train/ ./scripts/train/
 
-# Prebuilt wheels (flash-attn and friends) shipped through the build context.
-COPY docker/wheels/ /wheels/
-RUN for wheel in /wheels/*.whl; do \
-        [ -e "$wheel" ] || continue; \
-        uv pip install --python "$VENV/bin/python" "$wheel"; \
-    done
+RUN mkdir -p /scratch/lmms-engine \
+    && curl -fL --retry 3 \
+        https://codeload.github.com/EvolvingLMMs-Lab/lmms-engine/tar.gz/refs/heads/main \
+        -o /tmp/lmms-engine.tar.gz \
+    && tar -xzf /tmp/lmms-engine.tar.gz --strip-components=1 -C /scratch/lmms-engine \
+    && uv pip install --python "$VENV/bin/python" \
+        --constraint /opt/train-constraints.txt \
+        "/scratch/lmms-engine[all]" \
+    && printf '%s\n' 'lmms-engine @ file:///scratch/lmms-engine' > /opt/train-overrides.txt \
+    && uv pip install --python "$VENV/bin/python" \
+        --overrides /opt/train-overrides.txt \
+        --constraint /opt/train-constraints.txt \
+        -e ".[train]" \
+        /wheels/torch2.11-cu130/flash_attn-*-cp312-cp312-linux_x86_64.whl \
+        /wheels/codec_video_prep-*-cp312-cp312-linux_x86_64.whl
 
-WORKDIR /scratch/lmms-engine
+RUN python -c "import torch, flash_attn, torchcodec; import aero_realtime.train; from codec_video_prep import cv_reader_fast, run_preinfer_memory"
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends openssh-server git \
+    && apt-get clean \
+    && mkdir -p /var/run/sshd
+
+CMD ["bash"]
