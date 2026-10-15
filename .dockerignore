@@ -12,3 +12,5 @@ docker/wheels/*
 !docker/wheels/*.whl
 !docker/wheels/torch2.11-cu130/
 !docker/wheels/torch2.11-cu130/*.whl
+!docker/wheels/torch2.12-cu130/
+!docker/wheels/torch2.12-cu130/flash-attention-source.tar.gz

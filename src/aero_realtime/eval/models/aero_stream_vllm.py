@@ -398,7 +398,7 @@ class AeroStreamModel:
         decision_params = SamplingParams(
             max_tokens=1,
             allowed_token_ids=[
-                self._hf_config.rt_pad_token_index,
+                # self._hf_config.rt_pad_token_index,
                 self._hf_config.rt_13hz_token_index,
                 self._hf_config.rt_25hz_token_index,
             ],

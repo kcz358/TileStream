@@ -1,4 +1,4 @@
-FROM nvidia/cuda:13.0.1-cudnn-devel-ubuntu24.04 AS train-base
+FROM nvidia/cuda:12.8.1-cudnn-devel-ubuntu24.04 AS train-base
 
 ENV DEBIAN_FRONTEND=noninteractive \
     VENV=/scratch/uv-venv \
@@ -24,21 +24,21 @@ RUN uv python install 3.12 \
     && uv venv "$VENV" --python 3.12 --seed
 
 RUN printf '%s\n' \
-        'torch==2.11.0+cu130' \
-        'torchvision==0.26.0+cu130' \
-        'torchaudio==2.11.0+cu130' \
-        'torchcodec==0.17.0+cu130' \
+        'torch==2.9.1+cu128' \
+        'torchvision==0.24.1+cu128' \
+        'torchaudio==2.9.1+cu128' \
+        'torchcodec==0.9.0+cu128' \
         'opencv-python==4.12.0.88' \
         > /opt/train-constraints.txt
 
 RUN uv pip install --python "$VENV/bin/python" \
         --constraint /opt/train-constraints.txt \
         torch torchvision torchaudio torchcodec \
-        --torch-backend cu130
+        --torch-backend cu128
 
 FROM train-base
 
-COPY docker/wheels/torch2.11-cu130/*.whl /wheels/torch2.11-cu130/
+COPY docker/wheels/flash_attn-2.8.3.post1-cp312-cp312-linux_x86_64.whl /wheels/
 COPY docker/wheels/codec_video_prep-0.2.9-cp312-cp312-linux_x86_64.whl /wheels/
 
 WORKDIR /scratch/aero-realtime
@@ -59,7 +59,7 @@ RUN mkdir -p /scratch/lmms-engine \
         --overrides /opt/train-overrides.txt \
         --constraint /opt/train-constraints.txt \
         -e ".[train]" \
-        /wheels/torch2.11-cu130/flash_attn-*-cp312-cp312-linux_x86_64.whl \
+        /wheels/flash_attn-*-cp312-cp312-linux_x86_64.whl \
         /wheels/codec_video_prep-*-cp312-cp312-linux_x86_64.whl
 
 RUN python -c "import torch, flash_attn, torchcodec; import aero_realtime.train; from codec_video_prep import cv_reader_fast, run_preinfer_memory"
