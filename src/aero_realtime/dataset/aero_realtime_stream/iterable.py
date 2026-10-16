@@ -188,7 +188,8 @@ def _is_realtime(messages: List[Dict[str, Any]]) -> bool:
 
 
 def _codec_args(
-    config: Dict[str, Any], duration: float, *, sampling_duration: Optional[float] = None
+    config: Dict[str, Any], duration: float, *,
+    sampling_duration: Optional[float] = None, source_fps: Optional[float] = None
 ) -> Dict[str, Any]:
     sample_fps = float(config.get("sample_fps", 30.0))
     schedule = config.get("sample_fps_by_duration")
@@ -220,6 +221,10 @@ def _codec_args(
             raise ValueError("max_frames requires a finite positive sampling duration")
         capped_fps = math.nextafter(int(max_frames) / budget_duration, 0.0)
         sample_fps = min(sample_fps, capped_fps)
+    if source_fps is not None:
+        if not math.isfinite(source_fps) or source_fps <= 0:
+            raise ValueError("source FPS must be finite and positive")
+        sample_fps = min(sample_fps, source_fps)
     codec = {
         "frame_sampling_mode": str(config.get("frame_sampling_mode", "fps")),
         "sample_fps": sample_fps,
@@ -265,23 +270,51 @@ def preprocess_video(
     if (end is not None or duration > 0) and clip_duration <= 0:
         raise ValueError("video bounds select an empty clip")
     sampling_duration = None
-    if config.get("max_frames") is not None and config.get("fps_strategy") != "legacy_duration":
+    meta = None
+    if config.get("frame_sampling_mode", "fps") == "fps" or (
+        config.get("max_frames") is not None and config.get("fps_strategy") != "legacy_duration"
+    ):
         from codec_selector.core.probe import probe_video
 
         meta = probe_video(video_path)
         if not math.isfinite(meta.fps) or meta.fps <= 0 or meta.total_frames <= 0:
-            raise ValueError("max_frames requires valid source FPS and frame count")
+            raise ValueError("FPS sampling requires valid source FPS and frame count")
         first_frame = min(meta.total_frames, math.ceil(start * meta.fps))
         end_frame = min(meta.total_frames, math.ceil(clip_end * meta.fps)) if clip_end is not None else meta.total_frames
         sampling_duration = (end_frame - first_frame) / meta.fps
-    codec = _codec_args(config, clip_duration, sampling_duration=sampling_duration)
+    codec = _codec_args(
+        config, clip_duration, sampling_duration=sampling_duration,
+        source_fps=meta.fps if meta is not None else None,
+    )
     if start > 0 or end is not None:
         codec["start"] = start
         codec["end"] = clip_end
-    try:
-        result = run_preinfer_memory(video_path, **codec)
-    except RuntimeError:
-        result = run_preinfer_memory(video_path, **{**codec, "disable_target_only": True})
+    mode = config.get("mode", "select")
+    if mode not in ("select", "merge"):
+        raise ValueError("codec mode must be select or merge")
+    if mode == "merge":
+        from codec_video_prep import CodecMergeConfig
+
+        if (codec["patch"], codec["block_size"]) != (16, 2):
+            raise ValueError("codec merge mode requires patch_size=16 and block_size=2")
+        options = dict(config.get("merge") or {})
+        merge_config = CodecMergeConfig(**{
+            "max_pixels": codec["max_pixels"],
+            "thread_count": codec["thread_count"],
+            **options,
+        })
+        sampling = {
+            key: codec[key]
+            for key in ("frame_sampling_mode", "sample_fps", "start", "end")
+            if key in codec
+        }
+        result = run_preinfer_memory(video_path, merge_config=merge_config, **sampling)
+        codec["images_per_group"] = merge_config.images_per_group
+    else:
+        try:
+            result = run_preinfer_memory(video_path, **codec)
+        except RuntimeError:
+            result = run_preinfer_memory(video_path, **{**codec, "disable_target_only": True})
 
     grid_h, grid_w = (int(value) for value in result.summary["hb_wb"])
     frame_ids = [int(value) for value in result.frame_ids.tolist()]
@@ -397,54 +430,65 @@ def _restore_sparse_frames(
     canvases = np.asarray(canvases)
     src_positions = np.asarray(src_positions)
     grid_h, grid_w = grid_hw[0]
+    if grid_h % block_size or grid_w % block_size:
+        raise ValueError("codec canvas grid does not align with block_size")
     slots_per_canvas = int(grid_h) * int(grid_w)
     if src_positions.shape != (int(canvases.shape[0]) * slots_per_canvas, 3):
         raise ValueError("codec positions do not align with canvas slots")
     if int(canvases.shape[0]) % int(images_per_group):
         raise ValueError("codec canvas count does not align with images_per_group")
 
-    patches_by_frame: Dict[int, Dict[Tuple[int, int], Any]] = {}
+    blocks_by_frame: Dict[int, Dict[Tuple[int, int], Any]] = {}
+    local = np.array([
+        (dh, dw) for dh in range(block_size) for dw in range(block_size)
+    ])
+    canvas_positions = src_positions.reshape(-1, grid_h, grid_w, 3)
     for canvas_index, canvas in enumerate(canvases):
-        base = canvas_index * slots_per_canvas
-        for slot in range(slots_per_canvas):
-            frame_id, source_h, source_w = (int(x) for x in src_positions[base + slot])
-            if min(frame_id, source_h, source_w) < 0:
-                continue
-            canvas_h, canvas_w = divmod(slot, int(grid_w))
-            y0, x0 = canvas_h * patch_size, canvas_w * patch_size
-            patches_by_frame.setdefault(frame_id, {}).setdefault(
-                (source_h, source_w),
-                canvas[:, y0 : y0 + patch_size, x0 : x0 + patch_size],
-            )
+        for canvas_h in range(0, grid_h, block_size):
+            for canvas_w in range(0, grid_w, block_size):
+                positions = canvas_positions[
+                    canvas_index,
+                    canvas_h : canvas_h + block_size,
+                    canvas_w : canvas_w + block_size,
+                ].reshape(-1, 3)
+                valid = (positions >= 0).all(axis=1)
+                if not valid.any():
+                    continue
+                if not valid.all():
+                    raise ValueError(f"incomplete codec block at canvas {(canvas_index, canvas_h, canvas_w)}")
+                frame_id, source_h, source_w = (int(x) for x in positions[0])
+                if not (positions[:, 0] == frame_id).all() or not np.array_equal(
+                    positions[:, 1:], positions[0, 1:] + local
+                ):
+                    raise ValueError(f"invalid codec block at canvas {(canvas_index, canvas_h, canvas_w)}")
+                y0, x0 = canvas_h * patch_size, canvas_w * patch_size
+                size = block_size * patch_size
+                patches = (
+                    canvas[:, y0 : y0 + size, x0 : x0 + size]
+                    .reshape(3, block_size, patch_size, block_size, patch_size)
+                    .transpose(1, 3, 0, 2, 4)
+                    .reshape(-1, 3, patch_size, patch_size)
+                )
+                blocks_by_frame.setdefault(frame_id, {}).setdefault(
+                    (source_h, source_w), (patches, positions)
+                )
 
     unique_frame_ids = list(dict.fromkeys(int(frame_id) for frame_id in frame_ids))
     all_patches = []
     all_positions = []
     frame_patch_counts = []
     for frame_id in unique_frame_ids:
-        frame_patches = patches_by_frame.get(frame_id, {})
-        ordered = []
-        for h0 in range(0, int(grid_h), int(block_size)):
-            for w0 in range(0, int(grid_w), int(block_size)):
-                block = [
-                    (h0 + dh, w0 + dw)
-                    for dh in range(int(block_size))
-                    for dw in range(int(block_size))
-                ]
-                present = [coord in frame_patches for coord in block]
-                if any(present) and not all(present):
-                    raise ValueError(f"incomplete codec block at {(h0, w0)}")
-                if all(present):
-                    ordered.extend(block)
-        for h, w in ordered:
-            all_patches.append(frame_patches[(h, w)])
-            all_positions.append((frame_id, h, w))
-        frame_patch_counts.append(len(ordered))
+        frame_blocks = blocks_by_frame.get(frame_id, {})
+        for anchor in sorted(frame_blocks):
+            patches, positions = frame_blocks[anchor]
+            all_patches.append(patches)
+            all_positions.append(positions)
+        frame_patch_counts.append(len(frame_blocks) * block_size ** 2)
 
     first_indices = [frame_ids.index(frame_id) for frame_id in unique_frame_ids]
     if all_patches:
-        patches = torch.from_numpy(np.stack(all_patches).astype(np.uint8))
-        positions = torch.tensor(all_positions, dtype=torch.int32)
+        patches = torch.from_numpy(np.concatenate(all_patches).astype(np.uint8))
+        positions = torch.from_numpy(np.concatenate(all_positions).astype(np.int32))
     else:
         patches = torch.zeros((0, 3, patch_size, patch_size), dtype=torch.uint8)
         positions = torch.zeros((0, 3), dtype=torch.int32)

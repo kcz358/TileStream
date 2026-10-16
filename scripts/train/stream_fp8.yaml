@@ -28,6 +28,19 @@ dataset_config:
   extra_kwargs:
     codec_backend: on_the_fly
     codec:
+      # select: drop low-bitcost patches; merge: re-encode sampled frames and merge regions.
+      mode: select
+      # Used only with mode: merge; fields map to codec_video_prep.CodecMergeConfig.
+      merge:
+        encoder_preset: fast
+        encoder_threads: 4
+        encoder_frame_threads: 4
+        encoder_wpp: true
+        max_gop_frames: 64
+        min_gop_frames: 8
+        decode_chunk_frames: 256
+        encoder_merge_prefetch: 1
+        max_region_size: 256
       frame_sampling_mode: fps
       sample_fps: 30
       fps_strategy: max_frames
