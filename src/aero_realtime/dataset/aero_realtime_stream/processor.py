@@ -1,20 +1,5 @@
 # coding=utf-8
-"""Stream data processor: build Aero sequences from prepared sparse samples.
-
-Consumes the prepared messages JSON, sparse patches, per-frame timing and the
-clip waveform, and produces the model inputs:
-
-    input_ids, text_stream_ids, labels, position_ids[3,L],
-    pixel_values_videos[N,2,3,16,16], video_patch_positions[N,3],
-    video_frame_patch_counts[F], video_source_grid_hw[F,2],
-    input_features, audio_attention_mask
-
-Video/audio interleaving uses one-second windows:
-
-    A[0,1), V[0,1), A[1,2), V[1,2), ...
-
-Each video span contains the selected blocks from every source frame in its window.
-"""
+"""Build per-second video, optional audio, and text sequences from sparse samples."""
 
 from __future__ import annotations
 
@@ -29,20 +14,22 @@ from lmms_engine.datasets.processor.aero_realtime_processor import AeroRealtimeD
 from lmms_engine.mapping_func import register_processor
 from lmms_engine.utils.data_utils import DataUtilities
 
+from ...models.aero_realtime_stream.configuration_aero_realtime_stream import AeroRealtimeStreamConfig
 from .sparse_mrope import build_sparse_mrope_position_ids
 
 
 @register_processor("aero_realtime_stream")
 class AeroRealtimeStreamDataProcessor(AeroRealtimeDataProcessor):
-    """Aero Realtime processor for sparse codec video samples at a fixed text rate."""
+    """Aero Realtime processor for sparse codec video and per-second text."""
 
     fixed_rate_text = True
 
     def __init__(self, config: ProcessorConfig) -> None:
         super().__init__(config)
+        self.enable_audio = AeroRealtimeStreamConfig.from_pretrained(config.processor_name).enable_audio
         self.codec_patch_size = int((config.extra_kwargs or {}).get("codec_patch_size", 16))
         self.codec_block_size = int((config.extra_kwargs or {}).get("codec_block_size", 2))
-        self.default_text_hz = int((config.extra_kwargs or {}).get("default_text_hz", 13))
+        self.default_text_hz = (config.extra_kwargs or {}).get("default_text_hz", "auto")
         self._text_hz = self.default_text_hz
 
     # ------------------------------------------------------------------
@@ -59,23 +46,25 @@ class AeroRealtimeStreamDataProcessor(AeroRealtimeDataProcessor):
         frame_patch_counts: Sequence[int],
         frame_grid_hw: Sequence[Sequence[int]],
         frame_gop_ids: Sequence[int],
-        audio_waveform,
-        audio_sampling_rate: int,
+        audio_waveform=None,
+        audio_sampling_rate: Optional[int] = None,
+        video_duration: Optional[float] = None,
         text_hz=None,
     ) -> Dict[str, Any]:
-        """Build one processed sample from prepared sparse inputs.
+        """Build one processed sample from sparse video and optional audio."""
+        self._text_hz = text_hz if text_hz is not None else self.default_text_hz
+        if self._text_hz != "auto":
+            self._text_hz = int(self._text_hz)
+            if self._text_hz not in (13, 25):
+                raise ValueError("text_hz must be auto, 13, or 25")
 
-        ``audio_waveform`` is the clip's mono waveform (numpy or tensor); the
-        feature extractor and chunking run here, exactly as in
-        AeroRealtimeDataProcessor.
-        """
-        self._text_hz = int(text_hz or self.default_text_hz)
-        if self._text_hz not in (13, 25):
-            raise ValueError("text_hz must be 13 or 25")
-
-        audio_features, audio_attention_mask = self._encode_audio(
-            audio_waveform, int(audio_sampling_rate)
-        )
+        audio_features = audio_attention_mask = None
+        if self.enable_audio:
+            if audio_waveform is None or audio_sampling_rate is None:
+                raise ValueError("Audio waveform and sampling rate are required when enable_audio=True")
+            audio_features, audio_attention_mask = self._encode_audio(
+                audio_waveform, int(audio_sampling_rate)
+            )
         messages = json.loads(messages_json)
         hf_messages = self._to_hf_messages(messages)
         realtime_segments = self._realtime_segments(messages) if realtime else []
@@ -134,6 +123,7 @@ class AeroRealtimeStreamDataProcessor(AeroRealtimeDataProcessor):
             audio_attention_mask=audio_attention_mask,
             realtime_segments=realtime_segments,
             qa_pairs=qa_pairs,
+            video_duration=video_duration if not self.enable_audio else None,
         )
         built["video_block_coords"] = block_coords
 
@@ -141,7 +131,7 @@ class AeroRealtimeStreamDataProcessor(AeroRealtimeDataProcessor):
             len(self.processor.tokenizer.encode(answer, add_special_tokens=False))
             for _, answer in qa_pairs
         ) if not getattr(self, "fixed_rate_text", False) else 0
-        if tail_slots:
+        if tail_slots and self.enable_audio:
             chunk_mel = int(self.processor.audio_length_per_tok)
             chunk_enc = chunk_mel // 2
             audio_features = torch.cat(
@@ -172,7 +162,7 @@ class AeroRealtimeStreamDataProcessor(AeroRealtimeDataProcessor):
         # two copies are the same source patch; adjacent frames are never paired.
         sparse_patches = sparse_patches.unsqueeze(1).expand(-1, 2, -1, -1, -1).contiguous()
 
-        return {
+        sample = {
             "input_ids": built["input_ids"].unsqueeze(0),
             "text_stream_ids": built["text_stream_ids"].unsqueeze(0),
             "labels": built["labels"].unsqueeze(0),
@@ -181,9 +171,11 @@ class AeroRealtimeStreamDataProcessor(AeroRealtimeDataProcessor):
             "video_patch_positions": sparse_positions.to(torch.long),
             "video_frame_patch_counts": torch.tensor(frame_patch_counts, dtype=torch.long),
             "video_source_grid_hw": torch.tensor(frame_grid_hw, dtype=torch.long),
-            "input_features": audio_features,
-            "audio_attention_mask": audio_attention_mask.to(torch.long),
         }
+        if self.enable_audio:
+            sample["input_features"] = audio_features
+            sample["audio_attention_mask"] = audio_attention_mask.to(torch.long)
+        return sample
 
     def _encode_audio(self, waveform, sampling_rate: int):
         """Feature-extract one-second waveform chunks.
@@ -267,11 +259,12 @@ class AeroRealtimeStreamDataProcessor(AeroRealtimeDataProcessor):
         hf_messages,
         frame_block_counts: List[int],
         frame_pts: List[float],
-        audio_attention_mask: torch.Tensor,
+        audio_attention_mask: Optional[torch.Tensor],
         realtime_segments: List[Dict[str, Any]],
         qa_pairs: List[Tuple[str, str]],
+        video_duration: Optional[float] = None,
     ) -> Dict[str, Any]:
-        """Place each window of audio before that window's sparse video blocks."""
+        """Build one-second video, optional audio, and text windows."""
         tok = self.processor.tokenizer
         ids: List[int] = []
         labels: List[int] = []
@@ -281,14 +274,17 @@ class AeroRealtimeStreamDataProcessor(AeroRealtimeDataProcessor):
         video_id = self.video_token_id
         pad_id = self.rt_pad_id
         fill_id = tok.convert_tokens_to_ids("<|rt_fill|>")
-        rate_id = tok.convert_tokens_to_ids(f"<|rt_{self._text_hz}hz|>")
+        rates = (13, 25) if self._text_hz == "auto" else (self._text_hz,)
+        rate_ids = {hz: tok.convert_tokens_to_ids(f"<|rt_{hz}hz|>") for hz in rates}
         eos_id = tok.eos_token_id
-        audio_lengths = (audio_attention_mask.sum(-1) // 2).tolist()
+        audio_lengths = (audio_attention_mask.sum(-1) // 2).tolist() if audio_attention_mask is not None else []
         n_audio = len(audio_lengths)
         n_windows = max(n_audio, math.floor(max(frame_pts, default=0)) + 1 if frame_pts else 0)
+        if video_duration is not None:
+            n_windows = max(n_windows, math.ceil(video_duration))
         if len(frame_pts) != len(frame_block_counts):
             raise ValueError("frame_pts and frame_block_counts length mismatch")
-        for special_id in (fill_id, rate_id, eos_id):
+        for special_id in (fill_id, eos_id, *rate_ids.values()):
             if special_id is None or special_id == tok.unk_token_id:
                 raise ValueError("stream tokenizer is missing realtime special tokens")
         streams: List[Dict[str, Any]] = []
@@ -340,9 +336,10 @@ class AeroRealtimeStreamDataProcessor(AeroRealtimeDataProcessor):
                 ids.append(pad_id)
                 labels.append(pad_id)
             else:
-                content = active[1][:self._text_hz]
-                del active[1][:self._text_hz]
-                chunk = [rate_id] + content + [fill_id] * (self._text_hz - len(content)) + [eos_id]
+                text_hz = (13 if len(active[1]) <= 13 else 25) if self._text_hz == "auto" else self._text_hz
+                content = active[1][:text_hz]
+                del active[1][:text_hz]
+                chunk = [rate_ids[text_hz]] + content + [fill_id] * (text_hz - len(content)) + [eos_id]
                 ids.extend(chunk)
                 labels.extend(chunk)
                 if not active[1]:

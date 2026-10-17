@@ -9,6 +9,7 @@ class AeroRealtimeStreamConfig(AeroRealtimeConfig):
     def __init__(
         self,
         *args: Any,
+        enable_audio: bool = True,
         rt_13hz_token_index=None,
         rt_25hz_token_index=None,
         rt_fill_token_index=None,
@@ -19,6 +20,7 @@ class AeroRealtimeStreamConfig(AeroRealtimeConfig):
         **kwargs: Any,
     ):
         super().__init__(*args, **kwargs)
+        self.enable_audio = bool(enable_audio)
         self.rt_13hz_token_index = rt_13hz_token_index
         self.rt_25hz_token_index = rt_25hz_token_index
         self.rt_fill_token_index = rt_fill_token_index

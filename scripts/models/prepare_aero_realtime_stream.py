@@ -45,14 +45,20 @@ def audio_weights(directory):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--vision_model", required=True)
-    parser.add_argument("--qwen2_audio_model", required=True)
+    parser.add_argument("--qwen2_audio_model")
+    parser.add_argument("--enable_audio", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--output_dir", required=True)
     parser.add_argument("--backbone_family", choices=("qwen3_vl", "qwen3_5"), default="qwen3_vl")
     args = parser.parse_args()
+    if args.enable_audio and not args.qwen2_audio_model:
+        parser.error("--qwen2_audio_model is required when audio is enabled")
+    output = Path(args.output_dir)
+    if output.exists() and any(output.iterdir()):
+        parser.error(f"Output directory must be empty: {output}")
 
     torch.set_default_dtype(torch.bfloat16)
     vision_config = AutoConfig.from_pretrained(args.vision_model)
-    audio_config = AutoConfig.from_pretrained(args.qwen2_audio_model).audio_config
+    audio_config = AutoConfig.from_pretrained(args.qwen2_audio_model).audio_config if args.enable_audio else None
     tokenizer = AutoTokenizer.from_pretrained(args.vision_model, use_fast=True)
     for token in TOKENS:
         if token not in tokenizer.get_vocab():
@@ -60,6 +66,7 @@ def main():
     token_id = tokenizer.convert_tokens_to_ids
     config = AeroRealtimeStreamConfig(
         backbone_family=args.backbone_family,
+        enable_audio=args.enable_audio,
         text_config=vision_config.text_config,
         vision_config=vision_config.vision_config,
         audio_config=audio_config,
@@ -92,17 +99,17 @@ def main():
         model.vision_tower = source.model.visual
     model.language_model = source.model.language_model
     model.lm_head = source.lm_head
-    model.audio_tower.to_empty(device="cpu")
-    missing, unexpected = model.audio_tower.load_state_dict(
-        audio_weights(Path(args.qwen2_audio_model)), strict=True
-    )
-    if missing or unexpected:
-        raise RuntimeError(f"Audio weights mismatch: {missing}, {unexpected}")
-    model.multi_modal_projector = torch.nn.Linear(config.audio_hidden_size, config.hidden_size)
+    if args.enable_audio:
+        model.audio_tower.to_empty(device="cpu")
+        missing, unexpected = model.audio_tower.load_state_dict(
+            audio_weights(Path(args.qwen2_audio_model)), strict=True
+        )
+        if missing or unexpected:
+            raise RuntimeError(f"Audio weights mismatch: {missing}, {unexpected}")
+        model.multi_modal_projector = torch.nn.Linear(config.audio_hidden_size, config.hidden_size)
     if len(tokenizer) > config.text_config.vocab_size:
         model.resize_token_embeddings(len(tokenizer), pad_to_multiple_of=64)
 
-    output = Path(args.output_dir)
     output.mkdir(parents=True, exist_ok=True)
     model.save_pretrained(output)
     tokenizer.save_pretrained(output)

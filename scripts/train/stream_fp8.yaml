@@ -10,7 +10,7 @@ dataset_config:
     processor_name: ${oc.env:AERO_WORKSPACE}/pretrained_models/aero-realtime-stream-qwen3-vl-8B-init
     processor_type: aero_realtime_stream
     extra_kwargs:
-      default_text_hz: 25
+      default_text_hz: auto
       rt_pad_label_mask_ratio: 0.0
       codec_patch_size: 16
       codec_block_size: 2

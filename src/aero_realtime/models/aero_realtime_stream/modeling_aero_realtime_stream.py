@@ -8,7 +8,9 @@ from transformers.models.qwen2_audio.modeling_qwen2_audio import Qwen2AudioEncod
 from lmms_engine.models.aero_realtime.modeling_aero_realtime import (
     AeroRealtimeCausalLMOutputWithPast,
     AeroRealtimeForConditionalGeneration,
+    AeroRealtimePreTrainedModel,
 )
+from lmms_engine.models.aero_realtime.backbone_registry import family_text_model_cls
 
 from .configuration_aero_realtime_stream import AeroRealtimeStreamConfig
 from .modeling_sparse_vision import AeroRealtimeSparseVisionModel
@@ -41,9 +43,16 @@ class AeroRealtimeStreamForConditionalGeneration(AeroRealtimeForConditionalGener
         return self.vision_tower.spatial_merge_unit
 
     def __init__(self, config):
-        AeroRealtimeForConditionalGeneration.__init__(self, config)
-        self.audio_tower = ChunkedQwen2AudioEncoder(config.audio_config)
-        self.multi_modal_projector = torch.nn.Linear(config.audio_hidden_size, config.hidden_size)
+        if config.enable_audio:
+            AeroRealtimeForConditionalGeneration.__init__(self, config)
+            self.audio_tower = ChunkedQwen2AudioEncoder(config.audio_config)
+            self.multi_modal_projector = torch.nn.Linear(config.audio_hidden_size, config.hidden_size)
+        else:
+            AeroRealtimePreTrainedModel.__init__(self, config)
+            self.vocab_size = config.text_config.vocab_size
+            self.language_model = family_text_model_cls(config.backbone_family)._from_config(config.text_config)
+            self.lm_head = nn.Linear(config.hidden_size, self.vocab_size, bias=False)
+            self.rope_deltas = None
         if config.backbone_family == "qwen3_5":
             from transformers.models.qwen3_5.modeling_qwen3_5 import Qwen3_5VisionModel
             self.vision_tower = Qwen3_5VisionModel._from_config(config.vision_config)
@@ -51,15 +60,21 @@ class AeroRealtimeStreamForConditionalGeneration(AeroRealtimeForConditionalGener
             self.vision_tower = AeroRealtimeSparseVisionModel._from_config(config.vision_config)
         else:
             raise ValueError(f"Unsupported stream backbone: {config.backbone_family}")
+        if not config.enable_audio:
+            self.post_init()
 
     @property
     def audio_tower_dtype(self) -> torch.dtype:
+        if not self.config.enable_audio:
+            raise ValueError("Audio inputs require enable_audio=True")
         try:
             return next(self.audio_tower.parameters()).dtype
         except StopIteration:
             return torch.float32
 
     def get_audio_features(self, input_features, audio_attention_mask=None):
+        if not self.config.enable_audio:
+            raise ValueError("Audio inputs require enable_audio=True")
         states = self.audio_tower(input_features=input_features).last_hidden_state
         lengths = None
         if audio_attention_mask is not None:

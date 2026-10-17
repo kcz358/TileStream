@@ -1,5 +1,5 @@
 # coding=utf-8
-"""Iterable dataset that decodes source video and audio on the fly."""
+"""Iterable dataset that decodes source video and optional audio on the fly."""
 
 from __future__ import annotations
 
@@ -110,23 +110,27 @@ class AeroRealtimeStreamIterableDataset(AeroRealtimeIterableDataset):
         sparse = preprocess_video(
             video_path, self.codec_config, duration, start=clip_start, end=clip_end
         )
-        sampling_rate = int(self.processor.sampling_rate)
-        clip_duration = clip_end - clip_start if clip_end is not None else None
-        waveform = AeroRealtimeIterableDataset._extract_audio_from_video(
-            self,
-            video_path,
-            target_sr=sampling_rate,
-            offset=clip_start,
-            duration=clip_duration,
-        )
-        if row.get("user_audio"):
-            waveform = AeroRealtimeIterableDataset._mix_user_audio_onto_track(
-                base=waveform,
-                user_audio_entries=row["user_audio"],
+        audio_kwargs = {}
+        if self.processor.enable_audio:
+            sampling_rate = int(self.processor.sampling_rate)
+            clip_duration = clip_end - clip_start if clip_end is not None else None
+            waveform = AeroRealtimeIterableDataset._extract_audio_from_video(
+                self,
+                video_path,
                 target_sr=sampling_rate,
-                data_folder=data_folder,
+                offset=clip_start,
+                duration=clip_duration,
             )
+            if row.get("user_audio"):
+                waveform = AeroRealtimeIterableDataset._mix_user_audio_onto_track(
+                    base=waveform,
+                    user_audio_entries=row["user_audio"],
+                    target_sr=sampling_rate,
+                    data_folder=data_folder,
+                )
+            audio_kwargs = {"audio_waveform": waveform, "audio_sampling_rate": sampling_rate}
         realtime = bool(row.get("realtime")) if row.get("realtime") is not None else _is_realtime(messages)
+        video_end = min(duration, clip_end) if clip_end is not None else duration
         return self.processor.process_prepared(
             messages_json=messages_json,
             realtime=realtime,
@@ -136,9 +140,9 @@ class AeroRealtimeStreamIterableDataset(AeroRealtimeIterableDataset):
             frame_patch_counts=sparse.frame_patch_counts,
             frame_grid_hw=sparse.frame_grid_hw,
             frame_gop_ids=sparse.frame_gop_ids,
-            audio_waveform=waveform,
-            audio_sampling_rate=sampling_rate,
+            video_duration=max(0.0, video_end - clip_start),
             text_hz=row.get("text_hz"),
+            **audio_kwargs,
         )
 
     @staticmethod

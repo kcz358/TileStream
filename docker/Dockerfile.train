@@ -62,7 +62,7 @@ RUN mkdir -p /scratch/lmms-engine \
         /wheels/flash_attn-*-cp312-cp312-linux_x86_64.whl \
         /wheels/codec_video_prep-*-cp312-cp312-linux_x86_64.whl
 
-RUN python -c "import torch, flash_attn, torchcodec; import aero_realtime.train; from codec_video_prep import cv_reader_fast, run_preinfer_memory"
+RUN python -c "from pathlib import Path; import torch, flash_attn, torchcodec; import aero_realtime.train; from aero_realtime.dataset.aero_realtime_stream import iterable; from codec_video_prep import CodecMergeConfig, run_preinfer_memory; assert Path(iterable.__file__).resolve() == Path('/scratch/aero-realtime/src/aero_realtime/dataset/aero_realtime_stream/iterable.py'); assert not Path('/scratch/aero-realtime/aero_realtime').exists()"
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends openssh-server git \

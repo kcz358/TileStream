@@ -1,7 +1,7 @@
 # coding=utf-8
 """Collator for stream samples.
 
-Pads text tensors to the batch maximum, concatenates patch and audio tensors
+Pads text tensors to the batch maximum, concatenates patch and optional audio tensors
 across samples, preserves each sample's frame-count vectors, and pads position
 ids on all three axes with the Qwen3-VL pad value ``1``.
 """
@@ -79,16 +79,7 @@ class AeroRealtimeStreamCollator:
             frame_offset += int(sample["video_frame_patch_counts"].numel())
         video_patch_positions = torch.cat(video_patch_positions_parts, dim=0)
 
-        # Audio tensors, handled exactly as AeroRealtimeCollator does: right-pad
-        # the last dim to the batch max, then concat on dim 0.
-        input_features = AeroRealtimeCollator._concat_pad_last_dim(
-            [s["input_features"] for s in samples], pad_value=0.0
-        )
-        audio_attention_mask = AeroRealtimeCollator._concat_pad_last_dim(
-            [s["audio_attention_mask"] for s in samples], pad_value=0
-        )
-
-        return {
+        batch = {
             "input_ids": input_ids,
             "text_stream_ids": text_stream_ids,
             "labels": labels,
@@ -104,6 +95,12 @@ class AeroRealtimeStreamCollator:
             "video_source_grid_hw": torch.cat(
                 [s["video_source_grid_hw"].reshape(-1, 2).to(torch.long) for s in samples], dim=0
             ),
-            "input_features": input_features,
-            "audio_attention_mask": audio_attention_mask,
         }
+        if self.processor.enable_audio:
+            batch["input_features"] = AeroRealtimeCollator._concat_pad_last_dim(
+                [s["input_features"] for s in samples], pad_value=0.0
+            )
+            batch["audio_attention_mask"] = AeroRealtimeCollator._concat_pad_last_dim(
+                [s["audio_attention_mask"] for s in samples], pad_value=0
+            )
+        return batch
