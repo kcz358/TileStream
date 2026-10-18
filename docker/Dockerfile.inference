@@ -43,7 +43,7 @@ RUN printf '%s\n' 'hydra-core==1.3.2' >> /opt/inference-constraints.txt
 
 # vLLM 0.21 cu130 kernels with Aero models/processors from fork commit 33932f9729.
 COPY docker/wheels/vllm-0.21.0+aero33932f9729.cu130-cp312-cp312-linux_x86_64.whl /wheels/
-COPY docker/wheels/codec_video_prep-0.2.9-cp312-cp312-linux_x86_64.whl /wheels/
+COPY docker/wheels/codec_video_prep-0.2.9-1merge-cp312-cp312-linux_x86_64.whl /wheels/
 
 RUN uv pip install --python "$VENV/bin/python" \
         --constraint /opt/inference-constraints.txt \
@@ -76,7 +76,7 @@ RUN printf '%s\n' \
         --overrides /opt/inference-overrides.txt \
         -e ".[eval]"
 
-RUN python -c "import torch, torchcodec, vllm; from codec_video_prep import cv_reader_fast, run_preinfer_memory; from vllm.model_executor.models.aero_realtime_stream import AeroRealtimeStreamForConditionalGeneration; from aero_realtime.eval.models.aero_stream_vllm import AeroStreamModel" \
+RUN python -c "import torch, torchcodec, vllm; from codec_video_prep import CodecMergeConfig, cv_reader_fast, run_preinfer_memory; from vllm.model_executor.models.aero_realtime_stream import AeroRealtimeStreamForConditionalGeneration; from aero_realtime.eval.models.aero_stream_vllm import AeroStreamModel" \
     && python -m aero_realtime.eval --cfg job
 
 RUN apt-get update \

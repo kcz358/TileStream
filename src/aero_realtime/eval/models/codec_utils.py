@@ -1,15 +1,11 @@
 # coding=utf-8
-"""Codec video preprocessing shared by the stream model.
-
-Ported from ``vllm/examples/generate/multimodal/aero_realtime/codec_utils.py``
-with the configurable codec arguments (including ``sample_fps_by_duration``) and
-the ``max_duration`` ffmpeg fallback from ``stream_offline.py``.
-"""
+"""Codec select/merge preprocessing for the stream model."""
 
 from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import subprocess
 import tempfile
@@ -73,16 +69,24 @@ def _video_duration(path: str) -> float:
         return float(container.duration or 0) / av.time_base
 
 
-def codec_args(config: dict[str, Any], duration: float) -> dict[str, Any]:
-    """Resolve ``run_preinfer_memory`` arguments for a video ``duration``.
-
-    ``sample_fps_by_duration`` is a list of ``{max_duration_sec, sample_fps}``
-    tiers; the first tier whose ``max_duration_sec`` is null or ``>= duration``
-    wins, matching the training codec schedule.
-    """
+def codec_args(
+    config: dict[str, Any],
+    duration: float,
+    *,
+    sampling_duration: float | None = None,
+    source_fps: float | None = None,
+) -> dict[str, Any]:
+    """Resolve sampling and select options with the training FPS policy."""
     sample_fps = float(config.get("sample_fps", 30.0))
     schedule = config.get("sample_fps_by_duration")
-    if schedule:
+    max_frames = config.get("max_frames")
+    strategy = config.get(
+        "fps_strategy",
+        "legacy_duration" if schedule and max_frames is None else "max_frames",
+    )
+    if strategy not in ("max_frames", "legacy_duration"):
+        raise ValueError("fps_strategy must be max_frames or legacy_duration")
+    if strategy == "legacy_duration" and schedule:
         for tier in schedule:
             maximum = tier.get("max_duration_sec")
             if maximum is None or duration <= float(maximum):
@@ -90,10 +94,30 @@ def codec_args(config: dict[str, Any], duration: float) -> dict[str, Any]:
                 break
         else:
             raise ValueError("sample_fps_by_duration requires a final open-ended tier")
-    max_frames = config.get("max_frames")
-    if max_frames and duration > 0:
-        sample_fps = min(sample_fps, float(max_frames) / duration)
-    return {
+    if not math.isfinite(sample_fps) or sample_fps <= 0:
+        raise ValueError("sample_fps must be finite and positive")
+    if strategy == "max_frames" and max_frames is not None:
+        if (
+            not math.isfinite(float(max_frames))
+            or float(max_frames) < 1
+            or int(max_frames) != float(max_frames)
+        ):
+            raise ValueError("max_frames must be a positive integer")
+        if config.get("frame_sampling_mode", "fps") != "fps":
+            raise ValueError("max_frames requires frame_sampling_mode=fps")
+        if not math.isfinite(duration) or duration <= 0:
+            raise ValueError("max_frames requires a finite positive video duration")
+        budget_duration = duration if sampling_duration is None else sampling_duration
+        if not math.isfinite(budget_duration) or budget_duration <= 0:
+            raise ValueError("max_frames requires a finite positive sampling duration")
+        sample_fps = min(
+            sample_fps, math.nextafter(int(max_frames) / budget_duration, 0.0)
+        )
+    if source_fps is not None:
+        if not math.isfinite(source_fps) or source_fps <= 0:
+            raise ValueError("source FPS must be finite and positive")
+        sample_fps = min(sample_fps, source_fps)
+    args = {
         "frame_sampling_mode": str(config.get("frame_sampling_mode", "fps")),
         "sample_fps": sample_fps,
         "grouping_mode": str(config.get("grouping_mode", "fixed")),
@@ -106,6 +130,16 @@ def codec_args(config: dict[str, Any], duration: float) -> dict[str, Any]:
         "thread_count": int(config.get("thread_count", 1)),
         "decode_backend": str(config.get("decode_backend", "cv_reader_pixels")),
     }
+    if "score_source" in config:
+        args["score_source"] = str(config["score_source"])
+    if "retain_ratio" in config:
+        ratio = config["retain_ratio"]
+        args["retain_ratio"] = float(ratio) if ratio is not None else None
+    if "motion_weight" in config:
+        args["motion_weight"] = float(config["motion_weight"])
+    if "motion_compensate" in config:
+        args["motion_compensate"] = str(config["motion_compensate"])
+    return args
 
 
 def codec_fingerprint(codec_config: dict[str, Any]) -> str:
@@ -213,6 +247,17 @@ def preprocess_codec_video(
     codec_config: dict[str, Any],
     max_duration: float | None = None,
 ) -> CodecVideo:
+    mode = codec_config.get("mode", "select")
+    if mode not in ("select", "merge"):
+        raise ValueError("codec mode must be select or merge")
+    if mode == "merge":
+        with av.open(path) as container:
+            start_time = container.streams.video[0].start_time or 0
+        if start_time:
+            return _preprocess_with_normalized_timestamps(
+                path, codec_config, max_duration, start_time
+            )
+        return _preprocess(path, codec_config, max_duration=max_duration)
     if max_duration is not None:
         return _preprocess_with_transcode(path, codec_config, max_duration)
     try:
@@ -221,6 +266,35 @@ def preprocess_codec_video(
         if "missing bitcost data" not in str(exc):
             raise
     return _preprocess_with_transcode(path, codec_config, max_duration)
+
+
+def _preprocess_with_normalized_timestamps(
+    path: str, codec_config: dict[str, Any], max_duration: float | None, start_time: int
+) -> CodecVideo:
+    with tempfile.TemporaryDirectory(prefix="aero-merge-") as directory:
+        converted = f"{directory}/video.mp4"
+        subprocess.run(
+            [
+                "ffmpeg",
+                "-n",
+                "-loglevel",
+                "error",
+                "-i",
+                path,
+                "-map",
+                "0:v:0",
+                "-c:v",
+                "copy",
+                "-an",
+                "-bsf:v",
+                f"setts=pts=PTS-({start_time}):dts=DTS-({start_time})",
+                "-avoid_negative_ts",
+                "disabled",
+                converted,
+            ],
+            check=True,
+        )
+        return _preprocess(converted, codec_config, max_duration=max_duration)
 
 
 def _preprocess_with_transcode(
@@ -238,63 +312,171 @@ def _preprocess_with_transcode(
         return _preprocess(converted, codec_config)
 
 
-def _preprocess(path: str, codec_config: dict[str, Any]) -> CodecVideo:
+def _preprocess(
+    path: str, codec_config: dict[str, Any], *, max_duration: float | None = None
+) -> CodecVideo:
     from codec_video_prep import run_preinfer_memory
 
-    args = codec_args(codec_config, _video_duration(path))
-    try:
-        result = run_preinfer_memory(path, **args)
-    except RuntimeError as exc:
-        if "no canvases produced" in str(exc) and args["group_size"] == args["images_per_group"]:
-            return _preprocess_short_full_video(path, args)
+    duration = _video_duration(path)
+    if max_duration is not None:
+        if not math.isfinite(max_duration) or max_duration <= 0:
+            raise ValueError("max_duration must be finite and positive")
+        duration = min(duration, max_duration)
+    meta = None
+    sampling_duration = None
+    if codec_config.get("frame_sampling_mode", "fps") == "fps" or (
+        codec_config.get("max_frames") is not None
+        and codec_config.get("fps_strategy") != "legacy_duration"
+    ):
+        from codec_selector.core.probe import probe_video
+
+        meta = probe_video(path)
+        if not math.isfinite(meta.fps) or meta.fps <= 0 or meta.total_frames <= 0:
+            raise ValueError("FPS sampling requires valid source FPS and frame count")
+        end_frame = (
+            min(meta.total_frames, math.ceil(duration * meta.fps))
+            if max_duration is not None
+            else meta.total_frames
+        )
+        sampling_duration = end_frame / meta.fps
+    args = codec_args(
+        codec_config,
+        duration,
+        sampling_duration=sampling_duration,
+        source_fps=meta.fps if meta is not None else None,
+    )
+    if max_duration is not None:
+        args.update(start=0.0, end=duration)
+    if codec_config.get("mode", "select") == "merge":
+        from codec_video_prep import CodecMergeConfig
+
+        if (args["patch"], args["block_size"]) != (16, 2):
+            raise ValueError("codec merge mode requires patch_size=16 and block_size=2")
+        merge_config = CodecMergeConfig(
+            **{
+                "max_pixels": args["max_pixels"],
+                "thread_count": args["thread_count"],
+                **dict(codec_config.get("merge") or {}),
+            }
+        )
+        sampling = {
+            key: args[key]
+            for key in ("frame_sampling_mode", "sample_fps", "start", "end")
+            if key in args
+        }
         try:
-            result = run_preinfer_memory(path, **{**args, "disable_target_only": True})
-        except RuntimeError as retry_exc:
-            if "no canvases produced" in str(retry_exc) and args["group_size"] == args["images_per_group"]:
+            result = run_preinfer_memory(path, merge_config=merge_config, **sampling)
+        except RuntimeError as exc:
+            if "native decoder did not return every sampled source frame" not in str(
+                exc
+            ):
+                raise
+            from dataclasses import replace
+            from codec_selector.core.probe import probe_video
+
+            total_frames = (meta or probe_video(path)).total_frames
+            result = run_preinfer_memory(
+                path,
+                merge_config=replace(
+                    merge_config,
+                    decode_chunk_frames=max(
+                        total_frames, merge_config.decode_chunk_frames
+                    ),
+                ),
+                **sampling,
+            )
+    else:
+        try:
+            result = run_preinfer_memory(path, **args)
+        except RuntimeError as exc:
+            if (
+                "no canvases produced" in str(exc)
+                and args["group_size"] == args["images_per_group"]
+            ):
                 return _preprocess_short_full_video(path, args)
-            raise
+            try:
+                result = run_preinfer_memory(
+                    path, **{**args, "disable_target_only": True}
+                )
+            except RuntimeError as retry_exc:
+                if (
+                    "no canvases produced" in str(retry_exc)
+                    and args["group_size"] == args["images_per_group"]
+                ):
+                    return _preprocess_short_full_video(path, args)
+                raise
+    return _restore_codec_video(result, path, args)
+
+
+def _restore_codec_video(result, path: str, args: dict[str, Any]) -> CodecVideo:
     grid_h, grid_w = (int(value) for value in result.summary["hb_wb"])
+    patch_size, block_size = args["patch"], args["block_size"]
+    if grid_h % block_size or grid_w % block_size:
+        raise ValueError("codec canvas grid does not align with block_size")
     canvases = np.asarray(result.canvases_rgb).transpose(0, 3, 1, 2)
     source_positions = np.asarray(result.src_patch_positions)
     frame_ids = list(dict.fromkeys(int(value) for value in result.frame_ids))
-    slots = grid_h * grid_w
-    by_frame: dict[int, dict[tuple[int, int], np.ndarray]] = {}
+    if source_positions.shape != (len(canvases) * grid_h * grid_w, 3):
+        raise ValueError("codec positions do not align with canvas slots")
+    canvas_positions = source_positions.reshape(-1, grid_h, grid_w, 3)
+    local = np.array([(dh, dw) for dh in range(block_size) for dw in range(block_size)])
+    by_frame: dict[int, dict[tuple[int, int], tuple[np.ndarray, np.ndarray]]] = {}
     for canvas_index, canvas in enumerate(canvases):
-        for slot in range(slots):
-            frame_id, source_h, source_w = (
-                int(value) for value in source_positions[canvas_index * slots + slot]
-            )
-            if min(frame_id, source_h, source_w) < 0:
-                continue
-            canvas_h, canvas_w = divmod(slot, grid_w)
-            y0, x0 = canvas_h * 16, canvas_w * 16
-            by_frame.setdefault(frame_id, {}).setdefault(
-                (source_h, source_w), canvas[:, y0 : y0 + 16, x0 : x0 + 16]
-            )
+        for canvas_h in range(0, grid_h, block_size):
+            for canvas_w in range(0, grid_w, block_size):
+                positions = canvas_positions[
+                    canvas_index,
+                    canvas_h : canvas_h + block_size,
+                    canvas_w : canvas_w + block_size,
+                ].reshape(-1, 3)
+                valid = (positions >= 0).all(axis=1)
+                if not valid.any():
+                    continue
+                if not valid.all():
+                    raise ValueError("incomplete codec block")
+                frame_id, source_h, source_w = (int(value) for value in positions[0])
+                if not (positions[:, 0] == frame_id).all() or not np.array_equal(
+                    positions[:, 1:], positions[0, 1:] + local
+                ):
+                    raise ValueError("invalid codec block")
+                y0, x0 = canvas_h * patch_size, canvas_w * patch_size
+                size = block_size * patch_size
+                patches = (
+                    canvas[:, y0 : y0 + size, x0 : x0 + size]
+                    .reshape(3, block_size, patch_size, block_size, patch_size)
+                    .transpose(1, 3, 0, 2, 4)
+                    .reshape(-1, 3, patch_size, patch_size)
+                )
+                by_frame.setdefault(frame_id, {}).setdefault(
+                    (source_h, source_w), (patches, positions)
+                )
 
-    patches: list[np.ndarray] = []
-    positions: list[tuple[int, int, int]] = []
+    all_patches: list[np.ndarray] = []
+    all_positions: list[np.ndarray] = []
     counts: list[int] = []
     for ordinal, frame_id in enumerate(frame_ids):
         frame = by_frame.get(frame_id, {})
-        before = len(patches)
-        for h in range(0, grid_h, 2):
-            for w in range(0, grid_w, 2):
-                block = [(h, w), (h, w + 1), (h + 1, w), (h + 1, w + 1)]
-                if all(coord in frame for coord in block):
-                    for coord in block:
-                        patches.append(frame[coord])
-                        positions.append((ordinal, *coord))
-        counts.append(len(patches) - before)
+        for anchor in sorted(frame):
+            patches, positions = frame[anchor]
+            positions = positions.copy()
+            positions[:, 0] = ordinal
+            all_patches.append(patches)
+            all_positions.append(positions)
+        counts.append(len(frame) * block_size**2)
 
     fps = float(result.summary.get("fps") or _video_fps(path))
-    first = frame_ids[0]
-    tensor = torch.from_numpy(np.stack(patches)).to(torch.float32)
+    tensor = (
+        torch.from_numpy(np.concatenate(all_patches))
+        if all_patches
+        else torch.zeros((0, 3, patch_size, patch_size), dtype=torch.uint8)
+    )
     tensor = tensor.unsqueeze(1).expand(-1, 2, -1, -1, -1).contiguous()
     return CodecVideo(
         patches=tensor,
-        positions=torch.tensor(positions, dtype=torch.long),
-        frame_pts=[(frame_id - first) / fps for frame_id in frame_ids],
+        positions=torch.from_numpy(np.concatenate(all_positions)).long()
+        if all_positions
+        else torch.zeros((0, 3), dtype=torch.long),
+        frame_pts=[frame_id / fps for frame_id in frame_ids],
         frame_patch_counts=counts,
         source_grid_hw=[(grid_h, grid_w)] * len(frame_ids),
     )

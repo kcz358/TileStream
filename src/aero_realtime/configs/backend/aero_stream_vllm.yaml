@@ -17,8 +17,20 @@ top_p: 0.95
 # <root>/<sha256(codec)>/<video_key>.safetensors; a miss falls back to decoding.
 codec_cache_root: null
 codec:
+  mode: select
+  merge:
+    encoder_preset: fast
+    encoder_threads: 4
+    encoder_frame_threads: 4
+    encoder_wpp: true
+    max_gop_frames: 64
+    min_gop_frames: 8
+    decode_chunk_frames: 256
+    encoder_merge_prefetch: 1
+    max_region_size: 256
   frame_sampling_mode: fps
   sample_fps: 30
+  fps_strategy: max_frames
   sample_fps_by_duration:
     - max_duration_sec: 120
       sample_fps: 30
@@ -32,6 +44,10 @@ codec:
   grouping_mode: fixed
   group_size: 32
   images_per_group: 2
+  score_source: bitcost
+  retain_ratio: null
+  motion_weight: 0.5
+  motion_compensate: median
   patch_size: 16
   block_size: 2
   max_pixels: 360448

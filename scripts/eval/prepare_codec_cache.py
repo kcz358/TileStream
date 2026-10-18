@@ -69,10 +69,20 @@ class _PathCollector:
 def _load_codec_config(path: str) -> dict[str, Any]:
     from omegaconf import OmegaConf
 
-    loaded = OmegaConf.to_container(OmegaConf.load(path), resolve=True)
-    if not isinstance(loaded, dict):
+    loaded = OmegaConf.load(path)
+    if not OmegaConf.is_dict(loaded):
         raise ValueError(f"codec config must be a mapping: {path}")
-    codec = loaded.get("codec", loaded)
+    codec = loaded
+    for key in (
+        "codec",
+        "eval_config.backend.codec",
+        "dataset_config.extra_kwargs.codec",
+    ):
+        selected = OmegaConf.select(loaded, key)
+        if selected is not None:
+            codec = selected
+            break
+    codec = OmegaConf.to_container(codec, resolve=True)
     if not isinstance(codec, dict) or not codec:
         raise ValueError(f"no codec settings found in {path}")
     return codec
@@ -119,9 +129,18 @@ def main() -> int:
     parser.add_argument("cache_root")
     parser.add_argument(
         "--codec-config",
-        default=str(ROOT / "src" / "aero_realtime" / "configs" / "backend" / "aero_stream_vllm.yaml"),
+        default=str(
+            ROOT
+            / "src"
+            / "aero_realtime"
+            / "configs"
+            / "backend"
+            / "aero_stream_vllm.yaml"
+        ),
     )
-    parser.add_argument("--tasks", required=True, help="comma-separated task names")
+    sources = parser.add_mutually_exclusive_group(required=True)
+    sources.add_argument("--tasks", help="comma-separated task names")
+    sources.add_argument("--video-list", help="text file with one video path per line")
     parser.add_argument("--limit", type=int, default=None)
     parser.add_argument("--offset", type=int, default=0)
     parser.add_argument("--num-workers", type=int, default=8)
@@ -131,22 +150,43 @@ def main() -> int:
     codec_config = _load_codec_config(args.codec_config)
     fingerprint = codec_fingerprint(codec_config)
     cache_root = os.path.abspath(os.path.expanduser(args.cache_root))
-    task_names = [name.strip() for name in args.tasks.split(",") if name.strip()]
-
-    paths = _collect_tasks(task_names, args.limit, args.offset)
+    if args.video_list:
+        paths = list(
+            dict.fromkeys(
+                line.strip()
+                for line in Path(args.video_list).read_text().splitlines()
+                if line.strip()
+            )
+        )
+        paths = paths[
+            args.offset : args.offset + args.limit if args.limit is not None else None
+        ]
+    else:
+        task_names = [name.strip() for name in args.tasks.split(",") if name.strip()]
+        paths = _collect_tasks(task_names, args.limit, args.offset)
     print(f"[codec-cache] {len(paths)} unique videos -> {cache_root}/{fingerprint}")
 
     work = [(path, codec_config, cache_root, not args.force) for path in paths]
+    from tqdm import tqdm
+
     if args.num_workers <= 1:
-        results = [_build_one(item) for item in work]
+        results = [_build_one(item) for item in tqdm(work, desc="codec-cache")]
     else:
         with mp.get_context("spawn").Pool(args.num_workers) as pool:
-            results = pool.map(_build_one, work, chunksize=1)
+            results = list(
+                tqdm(
+                    pool.imap_unordered(_build_one, work, chunksize=1),
+                    total=len(work),
+                    desc="codec-cache",
+                )
+            )
 
     failures = [(path, error) for path, error in results if error]
     for path, error in failures:
         print(f"[codec-cache] FAIL {path}: {error}", flush=True)
-    print(f"[codec-cache] done: {len(paths) - len(failures)} ok, {len(failures)} failed")
+    print(
+        f"[codec-cache] done: {len(paths) - len(failures)} ok, {len(failures)} failed"
+    )
     return 0 if not failures else 1
 
 
