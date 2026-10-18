@@ -63,6 +63,7 @@ def _build_model(config: dict[str, Any]):
         top_p=config.get("top_p", 0.95),
         codec=config.get("codec"),
         codec_cache_root=config.get("codec_cache_root"),
+        recent_video=config.get("recent_video"),
     )
 
 

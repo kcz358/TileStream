@@ -157,10 +157,19 @@ class AeroRealtimeStreamDataProcessor(AeroRealtimeDataProcessor):
             block_size=self.codec_block_size,
         )
 
-        # Duplicate each patch along the Qwen3-VL temporal axis (size two) so
-        # the patch embedding sees a [temporal, C, P, P] volume per patch.  The
-        # two copies are the same source patch; adjacent frames are never paired.
-        sparse_patches = sparse_patches.unsqueeze(1).expand(-1, 2, -1, -1, -1).contiguous()
+        video_processor = self.processor.video_processor
+        sparse_patches = video_processor.rescale_and_normalize(
+            sparse_patches,
+            do_rescale=video_processor.do_rescale,
+            rescale_factor=video_processor.rescale_factor,
+            do_normalize=video_processor.do_normalize,
+            image_mean=video_processor.image_mean,
+            image_std=video_processor.image_std,
+        )
+        # Conv3d patch embedding expects channel before the duplicated time axis.
+        sparse_patches = sparse_patches.unsqueeze(2).expand(
+            -1, -1, video_processor.temporal_patch_size, -1, -1
+        ).contiguous()
 
         sample = {
             "input_ids": built["input_ids"].unsqueeze(0),

@@ -211,7 +211,7 @@ class StreamingBenchTask(Task):
             return prompt if second == timestamp else ""
 
         return StreamSample(
-            codec=model.preprocess(video),
+            codec=model.preprocess(video, video_end=timestamp),
             audio=audio,
             text_at=text_at,
             total_windows=timestamp + 1,

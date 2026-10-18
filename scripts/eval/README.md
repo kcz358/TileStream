@@ -20,3 +20,27 @@ Defaults use 8 independent single-GPU shards, batch size 4, 256 frames, and run
 OVOBench Realtime, Backward, then Forward. Override any `AERO_*` environment
 variable for other hardware or tasks. For example, a 4-GPU TP model can use
 `AERO_NUM_SHARDS=2 AERO_TP=4` on an 8-GPU node.
+
+## Recent-video baseline
+
+The stream runner can preprocess only the last `seconds` before each video's
+`video_end`, uniformly sampling up to `frames` source frames with the selected
+codec. Enable it with Hydra overrides:
+
+```bash
+python -m aero_realtime.eval task=streamingbench \
+  eval_config.backend.model="$AERO_MODEL_PATH" \
+  'eval_config.task.names=[real_time_visual_understanding,contextual_understanding,omni_source_understanding]' \
+  eval_config.backend.recent_video.enabled=true \
+  eval_config.backend.recent_video.seconds=1 \
+  eval_config.backend.recent_video.frames=4
+```
+
+The setting defaults to disabled; enabling it defaults to 1 second and 4 frames.
+StreamingBench uses the question timestamp as `video_end`; OVO backward/realtime
+uses the clip's video duration. The codec receives
+`start=max(0, video_end-seconds)`, `end=video_end`, and uniform-count sampling.
+Frame timestamps remain on the original stream timeline. Recent-video inputs
+are preprocessed from the source, since full-video codec caches use a different
+frame sample and grouping. Audio and question schedules keep their existing
+behavior. SQA, OVO forward, and proactive keep their existing preprocessing.

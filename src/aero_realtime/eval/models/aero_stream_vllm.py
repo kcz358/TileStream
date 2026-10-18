@@ -21,8 +21,10 @@ text schedule through :class:`StreamSample`.
 from __future__ import annotations
 
 import asyncio
+import math
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from functools import cached_property
 from typing import Any
 
 import numpy as np
@@ -73,7 +75,7 @@ class StreamSample:
     """
 
     codec: CodecVideo
-    audio: np.ndarray
+    audio: np.ndarray | None
     text_at: TextHook
     total_windows: int
     start_second: int = 0
@@ -186,6 +188,7 @@ class AeroStreamModel:
         top_p: float = 0.95,
         codec: dict[str, Any] | None = None,
         codec_cache_root: str | None = None,
+        recent_video: dict[str, Any] | None = None,
     ) -> None:
         self._config = {
             "model": model,
@@ -206,6 +209,21 @@ class AeroStreamModel:
         }
         self.codec_config = dict(codec or {})
         self.codec_cache_root = codec_cache_root
+        recent = {"enabled": False, "seconds": 1.0, "frames": 4, **(recent_video or {})}
+        self.recent_video_enabled = bool(recent["enabled"])
+        self.recent_video_seconds = float(recent["seconds"])
+        if (
+            not math.isfinite(self.recent_video_seconds)
+            or self.recent_video_seconds <= 0
+        ):
+            raise ValueError("recent_video.seconds must be finite and positive")
+        if (
+            not isinstance(recent["frames"], int)
+            or isinstance(recent["frames"], bool)
+            or recent["frames"] < 1
+        ):
+            raise ValueError("recent_video.frames must be a positive integer")
+        self.recent_video_frames = recent["frames"]
         self._loop: asyncio.AbstractEventLoop | None = None
         self._engine = None
         self._tokenizer = None
@@ -219,6 +237,21 @@ class AeroStreamModel:
     @property
     def max_num_seqs(self) -> int | None:
         return self._config["max_num_seqs"]
+
+    @cached_property
+    def enable_audio(self) -> bool:
+        from vllm.transformers_utils.config import get_config
+
+        return get_config(self.model_path, trust_remote_code=False).enable_audio
+
+    def video_duration(self, video_path: str) -> float:
+        import av
+
+        with av.open(video_path) as container:
+            stream = container.streams.video[0]
+            if stream.duration is not None:
+                return float(stream.duration * stream.time_base)
+            return float(container.duration or 0) / av.time_base
 
     def _ensure_engine(self, concurrency: int) -> None:
         """Create the engine once on a persistent loop so KV state survives calls."""
@@ -236,6 +269,9 @@ class AeroStreamModel:
 
         config = self._config
         limit = config["limit_mm_per_prompt"]
+        mm_limits = {"video": limit}
+        if self.enable_audio:
+            mm_limits["audio"] = limit
         kwargs: dict[str, Any] = {
             "model": config["model"],
             "enforce_eager": config["enforce_eager"],
@@ -243,7 +279,7 @@ class AeroStreamModel:
             "max_num_seqs": config["max_num_seqs"] or max(1, concurrency),
             "gpu_memory_utilization": config["gpu_memory_utilization"],
             "tensor_parallel_size": config["tensor_parallel_size"],
-            "limit_mm_per_prompt": {"video": limit, "audio": limit},
+            "limit_mm_per_prompt": mm_limits,
             "mm_processor_cache_gb": 0,
             "enable_mm_embeds": True,
             "async_scheduling": False,
@@ -263,7 +299,28 @@ class AeroStreamModel:
             self._hf_config.rt_25hz_token_index: 25,
         }
 
-    def preprocess(self, video_path: str, *, max_duration: float | None = None) -> CodecVideo:
+    def preprocess(
+        self,
+        video_path: str,
+        *,
+        max_duration: float | None = None,
+        video_end: float | None = None,
+    ) -> CodecVideo:
+        if self.recent_video_enabled and video_end is not None:
+            if not math.isfinite(video_end) or video_end <= 0:
+                raise ValueError("video_end must be finite and positive")
+            end = min(video_end, self.video_duration(video_path))
+            if max_duration is not None:
+                if not math.isfinite(max_duration) or max_duration <= 0:
+                    raise ValueError("max_duration must be finite and positive")
+                end = min(end, max_duration)
+            return preprocess_codec_video(
+                video_path,
+                codec_config=self.codec_config,
+                start=max(0.0, end - self.recent_video_seconds),
+                end=end,
+                num_frames=self.recent_video_frames,
+            )
         if self.codec_cache_root and max_duration is None:
             cached = load_cached_codec_video(
                 video_path,
@@ -276,7 +333,9 @@ class AeroStreamModel:
             video_path, codec_config=self.codec_config, max_duration=max_duration
         )
 
-    def load_audio(self, video_path: str) -> np.ndarray:
+    def load_audio(self, video_path: str) -> np.ndarray | None:
+        if not self.enable_audio:
+            return None
         if self.codec_cache_root:
             cached = load_cached_audio(
                 video_path,
@@ -301,6 +360,7 @@ class AeroStreamModel:
         tokenizer = self._tokenizer
         config = self._hf_config
         sample = state.sample
+        enable_audio = config.enable_audio
 
         prefill_ids: list[int] = []
         prefill_audio: list[np.ndarray] = []
@@ -308,27 +368,30 @@ class AeroStreamModel:
         for second in range(min(sample.start_second, sample.total_windows)):
             video, blocks = state.take_window_media(second, config)
             text = sample.text_at(second, dict(state.texts))
-            prefill_ids.extend(_window_prompt(tokenizer, blocks, True, text))
+            prefill_ids.extend(_window_prompt(tokenizer, blocks, enable_audio, text))
             prefill_ids.append(config.rt_pad_token_index)
-            prefill_audio.append(state.audio_segment(second))
+            if enable_audio:
+                prefill_audio.append(state.audio_segment(second))
             if video is not None:
                 prefill_video.append(video)
 
         for second in range(sample.start_second, sample.total_windows):
             video, blocks = state.take_window_media(second, config)
-            segment = state.audio_segment(second)
+            segment = state.audio_segment(second) if enable_audio else None
             text = sample.text_at(second, dict(state.texts))
-            window_ids = _window_prompt(tokenizer, blocks, True, text)
+            window_ids = _window_prompt(tokenizer, blocks, enable_audio, text)
 
             if second == sample.start_second and prefill_ids:
                 video_items = prefill_video + ([video] if video is not None else [])
-                mm_data: dict[str, object] = {"audio": prefill_audio + [segment]}
+                mm_data: dict[str, object] = {}
+                if enable_audio:
+                    mm_data["audio"] = prefill_audio + [segment]
                 if video_items:
                     mm_data["video"] = _batch_video(video_items)
                 prompt_id_list = prefill_ids + state.carry + window_ids
                 prefill_ids, prefill_audio, prefill_video = [], [], []
             else:
-                mm_data = {"audio": [segment]}
+                mm_data = {"audio": [segment]} if enable_audio else {}
                 if video is not None:
                     mm_data["video"] = _batch_video([video])
                 prompt_id_list = state.carry + window_ids

@@ -16,6 +16,10 @@ top_p: 0.95
 # Root of the offline codec cache. Videos are read from
 # <root>/<sha256(codec)>/<video_key>.safetensors; a miss falls back to decoding.
 codec_cache_root: null
+recent_video:
+  enabled: false
+  seconds: 1.0
+  frames: 4
 codec:
   mode: select
   merge:

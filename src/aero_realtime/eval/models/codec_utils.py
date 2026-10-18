@@ -246,10 +246,18 @@ def preprocess_codec_video(
     *,
     codec_config: dict[str, Any],
     max_duration: float | None = None,
+    start: float = 0.0,
+    end: float | None = None,
+    num_frames: int | None = None,
 ) -> CodecVideo:
     mode = codec_config.get("mode", "select")
     if mode not in ("select", "merge"):
         raise ValueError("codec mode must be select or merge")
+    if start != 0.0 or end is not None or num_frames is not None:
+        return _preprocess(
+            path, codec_config, max_duration=max_duration,
+            start=start, end=end, num_frames=num_frames,
+        )
     if mode == "merge":
         with av.open(path) as container:
             start_time = container.streams.video[0].start_time or 0
@@ -313,15 +321,31 @@ def _preprocess_with_transcode(
 
 
 def _preprocess(
-    path: str, codec_config: dict[str, Any], *, max_duration: float | None = None
+    path: str,
+    codec_config: dict[str, Any],
+    *,
+    max_duration: float | None = None,
+    start: float = 0.0,
+    end: float | None = None,
+    num_frames: int | None = None,
 ) -> CodecVideo:
     from codec_video_prep import run_preinfer_memory
 
     duration = _video_duration(path)
+    if not math.isfinite(start) or start < 0 or (
+        end is not None and (not math.isfinite(end) or end <= start)
+    ):
+        raise ValueError("video bounds must be finite with 0 <= start < end")
+    if end is not None:
+        duration = min(duration, end)
     if max_duration is not None:
         if not math.isfinite(max_duration) or max_duration <= 0:
             raise ValueError("max_duration must be finite and positive")
         duration = min(duration, max_duration)
+    if duration <= start:
+        raise ValueError("video bounds select an empty clip")
+    if num_frames is not None and (num_frames < 1 or int(num_frames) != num_frames):
+        raise ValueError("num_frames must be a positive integer")
     meta = None
     sampling_duration = None
     if codec_config.get("frame_sampling_mode", "fps") == "fps" or (
@@ -338,15 +362,25 @@ def _preprocess(
             if max_duration is not None
             else meta.total_frames
         )
-        sampling_duration = end_frame / meta.fps
+        first_frame = min(meta.total_frames, math.ceil(start * meta.fps))
+        if end is not None:
+            end_frame = min(meta.total_frames, math.ceil(duration * meta.fps))
+        sampling_duration = (end_frame - first_frame) / meta.fps
+    sampling_config = codec_config
+    if num_frames is not None:
+        sampling_config = {
+            **codec_config, "frame_sampling_mode": "uniform_count", "max_frames": None,
+        }
     args = codec_args(
-        codec_config,
-        duration,
+        sampling_config,
+        duration - start,
         sampling_duration=sampling_duration,
         source_fps=meta.fps if meta is not None else None,
     )
-    if max_duration is not None:
-        args.update(start=0.0, end=duration)
+    if max_duration is not None or start > 0 or end is not None:
+        args.update(start=start, end=duration)
+    if num_frames is not None:
+        args["num_sampled_frames"] = int(num_frames)
     if codec_config.get("mode", "select") == "merge":
         from codec_video_prep import CodecMergeConfig
 
@@ -361,7 +395,7 @@ def _preprocess(
         )
         sampling = {
             key: args[key]
-            for key in ("frame_sampling_mode", "sample_fps", "start", "end")
+            for key in ("frame_sampling_mode", "sample_fps", "start", "end", "num_sampled_frames")
             if key in args
         }
         try:
@@ -515,7 +549,10 @@ def _preprocess_short_full_video(path: str, args: dict[str, Any]) -> CodecVideo:
     return CodecVideo(
         patches=patches.unsqueeze(1).expand(-1, 2, -1, -1, -1).float().contiguous(),
         positions=torch.tensor(positions, dtype=torch.long),
-        frame_pts=[(frame_id - frame_ids[0]) / meta.fps for frame_id in frame_ids],
+        frame_pts=[
+            (frame_id if args.get("start") is not None else frame_id - frame_ids[0]) / meta.fps
+            for frame_id in frame_ids
+        ],
         frame_patch_counts=[grid_h * grid_w] * len(frames),
         source_grid_hw=[(grid_h, grid_w)] * len(frames),
     )

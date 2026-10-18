@@ -97,7 +97,7 @@ class AeroRealtimeSparseVisionModel(Qwen3VLVisionModel):
         """Encode sparse patches with per-frame attention isolation.
 
         Args:
-            pixel_values: ``[N, temporal_patch_size, C, patch, patch]`` patches in
+            pixel_values: ``[N, C, temporal_patch_size, patch, patch]`` patches in
                 merger order.  ``N`` is the total number of selected patches and
                 is a multiple of ``spatial_merge_unit`` (4 for Qwen3-VL).
             video_patch_positions: ``[N, 3]`` ``(frame_ordinal, h, w)`` original

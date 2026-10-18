@@ -39,10 +39,6 @@ def _final_window_text(prompt: str, last_second: int):
     return text_at
 
 
-def _num_windows(audio) -> int:
-    return max(1, math.ceil(len(audio) / SAMPLE_RATE))
-
-
 class OVOBenchTask(Task):
     def build(self, unit_id: int, model) -> list[StreamSample]:
         doc = self.docs[unit_id]
@@ -53,7 +49,9 @@ class OVOBenchTask(Task):
     def _single_sample(self, doc: dict[str, Any], model) -> StreamSample:
         visuals = ovo_doc_to_visual(doc, self.lmms_eval_specific_kwargs)
         prompt = ovo_back_real_doc_to_text(doc, self.lmms_eval_specific_kwargs)
-        return self._clip_sample(visuals[0], prompt, model)
+        return self._clip_sample(
+            visuals[0], prompt, model, video_end=model.video_duration(visuals[0])
+        )
 
     def _forward_samples(self, doc: dict[str, Any], model) -> list[StreamSample]:
         samples: list[StreamSample] = []
@@ -70,12 +68,19 @@ class OVOBenchTask(Task):
             samples.append(self._clip_sample(visuals[0], prompt, model))
         return samples
 
-    def _clip_sample(self, video_path: str, prompt: str, model) -> StreamSample:
+    def _clip_sample(
+        self, video_path: str, prompt: str, model, *, video_end: float | None = None
+    ) -> StreamSample:
         audio = model.load_audio(video_path)
-        windows = _num_windows(audio)
+        duration = (
+            len(audio) / SAMPLE_RATE
+            if audio is not None
+            else model.video_duration(video_path)
+        )
+        windows = max(1, math.ceil(duration))
         last = windows - 1
         return StreamSample(
-            codec=model.preprocess(video_path),
+            codec=model.preprocess(video_path, video_end=video_end),
             audio=audio,
             text_at=_final_window_text(prompt, last),
             total_windows=windows,
