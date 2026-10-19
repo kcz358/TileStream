@@ -69,6 +69,7 @@
     <input id="cacheRoot" class="wide" type="text" placeholder="Use each run's saved cache root">
     <span id="status" class="muted"></span>
   </div>
+  <div class="muted">Previews use existing codec caches matched to each run's saved codec configuration.</div>
 </header>
 <main>
   <section>
@@ -125,6 +126,28 @@ function stopPlayback() { for (const timer of TIMERS) clearInterval(timer); TIME
 function modelName(model) {
   return model.replace(/\/+$/, '').split('/').pop();
 }
+function codecSummary(codec) {
+  const mode = codec.mode || 'select';
+  const strategy = codec.fps_strategy || (codec.sample_fps_by_duration?.length && codec.max_frames == null ? 'legacy_duration' : 'max_frames');
+  const fields = [mode, `sampling: ${codec.frame_sampling_mode || 'fps'}`, `FPS strategy: ${strategy}`];
+  if (strategy === 'legacy_duration') fields.push('FPS by duration');
+  else fields.push(`sample_fps: ${codec.sample_fps ?? 30}`, `max_frames: ${codec.max_frames ?? 'null'}`);
+  if (mode === 'merge') fields.push(`max_region_size: ${codec.merge?.max_region_size ?? 256}`);
+  else fields.push(`score_source: ${codec.score_source || 'bitcost'}`, `retain_ratio: ${codec.retain_ratio ?? 'null'}`);
+  return fields.join(' · ');
+}
+function addCodecConfig(parent, run) {
+  parent.appendChild(node('div', codecSummary(run.codec), 'muted'));
+  const details = node('details');
+  details.append(node('summary', 'Saved codec configuration'), node('pre', run.codec_yaml));
+  if (run.recent_video?.enabled) {
+    details.append(node('div', `Recent video: ${run.recent_video.seconds ?? 1}s · up to ${run.recent_video.frames ?? 4} frames · FPS: ${run.recent_video.fps ?? 'auto'}`, 'muted'));
+    details.appendChild(node('div', 'The preview shows the full cached video; recent-video sampling is applied during evaluation.', 'muted'));
+  }
+  if (run.cache_root) details.append(node('div', 'Codec cache root', 'muted'), node('pre', run.cache_root));
+  if (run.codec_fingerprint) details.append(node('div', 'Codec fingerprint', 'muted'), node('pre', run.codec_fingerprint));
+  parent.appendChild(details);
+}
 function clearComparison() {
   stopPlayback(); ++VERSION;
   $('browser').hidden = true; $('metricsSection').hidden = true;
@@ -167,11 +190,10 @@ function updateRunChoices() {
     const runs = RUNS.filter(run => run.model === model && run.tasks.includes(task)).sort((a, b) => b.date.localeCompare(a.date) || b.id.localeCompare(a.id));
     if (!runs.length) { SELECTED_RUNS.delete(model); continue; }
     if (!runs.some(run => run.id === SELECTED_RUNS.get(model))) SELECTED_RUNS.set(model, runs[0].id);
-    if (runs.length < 2) continue;
     const row = node('div', undefined, 'controls');
     const select = node('select'); select.setAttribute('aria-label', `Run for ${modelName(model)}`);
     select.replaceChildren(...runs.map(run => {
-      const option = node('option', `${run.date.replace('_', ' · ')}${run.id.endsWith('_judged') ? ' · judged' : ''}`);
+      const option = node('option', `${run.date.replace('_', ' · ')} · ${codecSummary(run.codec)}${run.id.endsWith('_judged') ? ' · judged' : ''}`);
       option.value = run.id; option.title = run.id; return option;
     }));
     select.value = SELECTED_RUNS.get(model);
@@ -269,6 +291,24 @@ function addEvents(parent, payload) {
   }
   details.appendChild(events); parent.appendChild(details);
 }
+function addRounds(parent, view, preview) {
+  const details = node('details'); details.open = true;
+  details.appendChild(node('summary', 'Model prompts / references / outputs by round'));
+  const events = node('div', undefined, 'events');
+  for (const round of view.rounds) {
+    const event = node('div', undefined, 'event');
+    event.append(node('div', `Round ${round.index + 1} · ${round.time ?? '—'}`, 'muted'),
+      node('div', 'Model prompt', 'muted'), node('pre', round.question),
+      node('div', 'Reference answer', 'muted'), node('pre', pretty(round.reference)),
+      node('div', 'Saved model output', 'muted'), node('pre', pretty(round.response), 'answer'));
+    if (round.clip && preview) {
+      const button = node('button', 'Preview this round');
+      button.onclick = () => preview(round.clip); event.appendChild(button);
+    }
+    events.appendChild(event);
+  }
+  details.appendChild(events); parent.appendChild(details);
+}
 async function selectSample(key) {
   stopPlayback(); const version = ++VERSION;
   ACTIVE_KEY = key; renderList(); status('Loading sample and cache index…');
@@ -276,37 +316,45 @@ async function selectSample(key) {
   try {
     const data = await api('/api/eval/sample', {...CONTEXT,key,cache_root:$('cacheRoot').value.trim()});
     if (version !== VERSION) return;
-    const sample = data.columns.find(column => column.sample)?.sample;
+    const firstColumn = data.columns.find(column => column.sample);
+    const sample = firstColumn?.sample;
     $('doc').hidden = !sample;
     if (sample) {
       const doc = sample.doc || {};
-      $('doc').replaceChildren(node('h2', 'Question / reference'), node('pre', doc.question || ''), node('div', 'Reference answer', 'muted'), node('pre', pretty(sample.target || doc.answer || doc.ground_truth_output || '')));
-      if (doc.options) $('doc').append(node('div','Options','muted'),node('pre',pretty(doc.options)));
+      $('doc').replaceChildren(node('h2', 'Question / episode'), node('pre', firstColumn.view.question));
+      if (firstColumn.view.note) $('doc').appendChild(node('div', firstColumn.view.note, 'muted'));
+      if (firstColumn.view.options) $('doc').append(node('div','Options / vocabulary','muted'),node('pre',pretty(firstColumn.view.options)));
       const details = node('details'); details.append(node('summary','Saved document'),node('pre',pretty(doc))); $('doc').appendChild(details);
     }
     for (const column of data.columns) {
       const panel = node('div', undefined, 'column'), title = node('h2', modelName(column.model)); title.title = column.model;
       panel.append(title,node('div',column.date,'muted'));
+      addCodecConfig(panel,column);
       $('columns').appendChild(panel);
       if (!column.sample) { panel.appendChild(node('pre','Sample missing from this run.','muted')); continue; }
       const payload = metricsPayload(column.sample);
-      const rounds = Object.values(payload).some(value => value && typeof value === 'object' && (value.test_info || value.qa));
-      const response = column.sample.filtered_resps ?? column.sample.resps;
-      panel.append(node('div','Saved model output','muted'),node('pre',rounds || response?.every(value=>value == null) ? '(see saved round outputs below)' : pretty(response),'answer'));
-      addEvents(panel,payload);
+      let preview;
+      if (column.media.length) preview = setupPreview(panel,column.media,version,column.sample.doc || {},column.codec);
+      if (column.view.rounds.length) addRounds(panel,column.view,preview);
+      else {
+        panel.append(node('div','Reference answer','muted'),node('pre',pretty(column.view.reference ?? '')),
+          node('div','Saved model output','muted'),node('pre',pretty(column.view.response ?? ''),'answer'));
+        addEvents(panel,payload);
+      }
       const details = node('details'); details.append(node('summary','Saved scores / result record'),node('pre',pretty(payload))); panel.appendChild(details);
-      if (column.media.length) setupPreview(panel,column.media,version,column.sample.doc || {});
-      else panel.appendChild(node('div','No matching eval codec cache found. Set the cache root above if it moved.','muted'));
+      if (!column.media.length) panel.appendChild(node('div','No matching eval codec cache found. Set the cache root above if it moved.','muted'));
     }
     status('Sample loaded');
   } catch (error) { if (version === VERSION) status(error.message,true); }
 }
-function setupPreview(parent, media, version, doc) {
+function setupPreview(parent, media, version, doc, codec) {
   const box = node('div',undefined,'preview'); box.appendChild(node('h2','Eval codec frames'));
   const clipSelect = node('select'); clipSelect.setAttribute('aria-label','Cached video');
   media.forEach((entry,i)=>{const opt=node('option',entry.source);opt.value=String(i);clipSelect.appendChild(opt);});
   clipSelect.style.maxWidth='100%'; box.appendChild(clipSelect);
-  box.appendChild(node('div','Kept patches from eval cache; dropped patches are dark.','muted'));
+  const merge = codec.mode === 'merge', blockSize = codec.block_size ?? 2;
+  box.appendChild(node('div',merge ? 'Cached merged tiles at their source anchors; areas outside the anchors are dark.' : 'Selected patches from the codec cache; dropped patches are dark.','muted'));
+  const cacheStats = node('div', '', 'muted'); box.appendChild(cacheStats);
   const controls=node('div',undefined,'controls'),prev=node('button','← Second'),next=node('button','Second →'),select=node('select'),jump=node('input'),go=node('button','Go');
   select.setAttribute('aria-label','Preview second'); jump.type='number';jump.min='0';jump.step='1';jump.className='number';jump.setAttribute('aria-label','Jump to second');
   controls.append(prev,select,next,jump,go);box.appendChild(controls);
@@ -317,7 +365,8 @@ function setupPreview(parent, media, version, doc) {
   function draw(index){
     offset=Math.max(0,Math.min(frames.length-1,index));scrub.value=String(offset);
     if(!frames.length)return;
-    info.textContent=`${sec}–${sec+1}s · ${frames.length} frames · frame ${offset+1}/${frames.length} · ${frames[offset].pts.toFixed(3)}s · ${frames[offset].patches} kept patches`;
+    const frame=frames[offset], [h,w]=frame.grid_hw;
+    info.textContent=`${sec}–${sec+1}s · ${frames.length} frames · frame ${offset+1}/${frames.length} · ${frame.pts.toFixed(3)}s · ${frame.patches}/${h*w} ${merge ? 'anchor' : 'selected'} patches · ${frame.patches/(blockSize*blockSize)} video tokens`;
     if(!sprite)return;
     const height=sprite.height/frames.length;canvas.width=sprite.width;canvas.height=height;
     canvas.getContext('2d').drawImage(sprite,0,offset*height,sprite.width,height,0,0,sprite.width,height);
@@ -337,21 +386,29 @@ function setupPreview(parent, media, version, doc) {
   }
   async function loadClip(){
     stop();metadata=null;const current=++request;path=media[Number(clipSelect.value)].path;info.textContent='Reading cache timing…';
+    cacheStats.textContent='';prev.disabled=true;next.disabled=true;scrub.disabled=true;play.disabled=true;canvas.hidden=true;
     try{
       const data=await api('/api/eval/cache?path='+encodeURIComponent(path));
       if(current!==request || version!==VERSION)return;metadata=data;
+      cacheStats.textContent=`${data.num_frames} cached frames · ${data.num_patches} patches · ${data.num_patches/(blockSize*blockSize)} video tokens · patch size ${data.patch_size} · ${data.audio_duration.toFixed(2)}s audio`;
       select.replaceChildren(...data.seconds.map(window=>{const opt=node('option',`${window.second}–${window.second+1}s · ${window.frames.length} frames`);opt.value=String(window.second);return opt;}));
       jump.max=String(data.seconds.length-1);
+      if(!data.seconds.length){info.textContent='Cache contains no video frames or audio.';return;}
       let initial=0;
       if(doc.time_stamp)initial=String(doc.time_stamp).split(':').reduce((total,part)=>total*60+Number(part),0);
       else if(CONTEXT.task.startsWith('ovo_'))initial=data.seconds.length-1;
       showSecond(initial);
-    }catch(error){if(version===VERSION)info.textContent=error.message;}
+    }catch(error){if(current===request && version===VERSION)info.textContent=error.message;}
   }
   prev.onclick=()=>showSecond(sec-1);next.onclick=()=>showSecond(sec+1);select.onchange=()=>showSecond(Number(select.value));go.onclick=()=>showSecond(parseInt(jump.value,10));
   jump.onkeydown=e=>{if(e.key==='Enter')go.click();};scrub.oninput=()=>{stop();draw(Number(scrub.value));};
   play.onclick=()=>{if(timer!==null){stop();return;}draw(0);play.textContent='⏸ Pause';timer=setInterval(()=>{if(offset>=frames.length-1){stop();return;}draw(offset+1);},250);TIMERS.add(timer);};
   clipSelect.onchange=loadClip;loadClip();
+  return filename => {
+    const index = media.findIndex(entry => entry.source.split('/').pop() === filename);
+    if (index < 0) { info.textContent = `No cached clip for ${filename}`; return; }
+    clipSelect.value = String(index); loadClip(); box.scrollIntoView({block:'nearest'});
+  };
 }
 $('loadRuns').onclick=loadRuns;$('compare').onclick=compare;
 $('model').onchange=()=>{if(!$('model').value)return;SELECTED_MODELS.push($('model').value);clearComparison();renderModels();updateTasks();};

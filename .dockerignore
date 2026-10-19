@@ -13,4 +13,5 @@ docker/wheels/*
 !docker/wheels/torch2.11-cu130/
 !docker/wheels/torch2.11-cu130/*.whl
 !docker/wheels/torch2.12-cu130/
+!docker/wheels/torch2.12-cu130/causal_conv1d-*.whl
 !docker/wheels/torch2.12-cu130/flash-attention-source.tar.gz

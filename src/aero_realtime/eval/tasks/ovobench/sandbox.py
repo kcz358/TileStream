@@ -95,6 +95,22 @@ class OVOBenchTask(Task):
         response = _final_text(outputs[0]) if outputs else None
         return [self.process_results(doc, [response])]
 
+    def logged_samples(self, unit_id: int, records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        samples = super().logged_samples(unit_id, records)
+        for sample in samples:
+            record = sample.get("forward_acc")
+            if record is None:
+                continue
+            rounds = record["test_info"]
+            responses = [turn.get("response") for turn in rounds]
+            sample["resps"] = responses
+            sample["filtered_resps"] = responses
+            sample["target"] = [
+                turn["count"] if record["task"] == "REC" else "No" if turn["type"] == 0 else "Yes"
+                for turn in rounds
+            ]
+        return samples
+
 
 def _final_text(output: StreamSampleOutput) -> str:
     if not output.texts:

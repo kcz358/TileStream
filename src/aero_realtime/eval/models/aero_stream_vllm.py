@@ -209,7 +209,10 @@ class AeroStreamModel:
         }
         self.codec_config = dict(codec or {})
         self.codec_cache_root = codec_cache_root
-        recent = {"enabled": False, "seconds": 1.0, "frames": 4, **(recent_video or {})}
+        recent = {
+            "enabled": False, "seconds": 1.0, "frames": 4, "fps": None,
+            **(recent_video or {}),
+        }
         self.recent_video_enabled = bool(recent["enabled"])
         self.recent_video_seconds = float(recent["seconds"])
         if (
@@ -224,6 +227,11 @@ class AeroStreamModel:
         ):
             raise ValueError("recent_video.frames must be a positive integer")
         self.recent_video_frames = recent["frames"]
+        self.recent_video_fps = float(recent["fps"]) if recent["fps"] is not None else None
+        if self.recent_video_fps is not None and (
+            not math.isfinite(self.recent_video_fps) or self.recent_video_fps <= 0
+        ):
+            raise ValueError("recent_video.fps must be finite and positive")
         self._loop: asyncio.AbstractEventLoop | None = None
         self._engine = None
         self._tokenizer = None
@@ -320,6 +328,7 @@ class AeroStreamModel:
                 start=max(0.0, end - self.recent_video_seconds),
                 end=end,
                 num_frames=self.recent_video_frames,
+                sample_fps=self.recent_video_fps,
             )
         if self.codec_cache_root and max_duration is None:
             cached = load_cached_codec_video(

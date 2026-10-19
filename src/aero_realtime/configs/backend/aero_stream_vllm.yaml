@@ -20,6 +20,7 @@ recent_video:
   enabled: false
   seconds: 1.0
   frames: 4
+  fps: null
 codec:
   mode: select
   merge:

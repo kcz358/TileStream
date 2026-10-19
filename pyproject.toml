@@ -45,6 +45,7 @@ train = [
 # `pip install -e ".[eval]"`.
 eval = [
     "filelock",
+    "fpsbench @ git+https://github.com/KartikSharma907/FPSBench.git@c0e8ade314c8c60283f32d81d88d87d7d6fedf06",
     "hydra-core",
     "lmms-eval[core] @ git+https://github.com/EvolvingLMMs-Lab/lmms-eval.git@main",
     "vllm @ git+https://github.com/kcz358/vllm.git@feat/aero-realtime",

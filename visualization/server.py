@@ -5,7 +5,7 @@
 Serves a web page that loads a parquet, shows the formatted messages of a row
 by default, and on demand runs the real stream/codec processor to render:
 
-* one frame per second of the clip (codec selected patches highlighted),
+* codec-sampled frames of the clip (patch locations highlighted),
 * the clip audio waveform,
 * the resulting ``input_ids`` / ``labels`` with supervision colouring.
 
@@ -27,7 +27,10 @@ import threading
 import traceback
 
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from types import SimpleNamespace
 from urllib.parse import parse_qs, urlparse
+
+import yaml
 
 _REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 for _p in (
@@ -40,25 +43,8 @@ for _p in (
 
 DEFAULT_STREAM_CKPT = "/sn-post/kckczhang/checkpoints/aero-realtime-stream-qwen3-vl-8B-init"
 DEFAULT_DATA_ROOT = "/sn-post/kckczhang/data/LLaVA-Video-178K"
-DEFAULT_CODEC_CONFIG = {
-    "frame_sampling_mode": "fps",
-    "sample_fps": 30,
-    "sample_fps_by_duration": [
-        {"max_duration_sec": 120, "sample_fps": 30},
-        {"max_duration_sec": 540, "sample_fps": 8},
-        {"max_duration_sec": 1800, "sample_fps": 2},
-        {"sample_fps": 1},
-    ],
-    "grouping_mode": "fixed",
-    "group_size": 32,
-    "images_per_group": 2,
-    "patch_size": 16,
-    "block_size": 2,
-    "max_pixels": 360448,
-    "avoid_keyframes": False,
-    "thread_count": 1,
-    "decode_backend": "cv_reader_pixels",
-}
+with open(os.path.join(_REPO_ROOT, "scripts", "train", "stream_fp8.yaml")) as _config_file:
+    DEFAULT_CODEC_CONFIG = yaml.safe_load(_config_file)["dataset_config"]["extra_kwargs"]["codec"]
 
 _TABLE_CACHE: dict = {}
 _PROC_CACHE: dict = {}
@@ -163,16 +149,21 @@ def _formatted_messages(messages: list) -> list:
 
 def _parse_codec_config(value) -> dict:
     if value is None or value == {} or (isinstance(value, str) and not value.strip()):
-        return dict(DEFAULT_CODEC_CONFIG)
-    if isinstance(value, str):
-        import yaml
+        import copy
 
+        return copy.deepcopy(DEFAULT_CODEC_CONFIG)
+    if isinstance(value, str):
         try:
             value = yaml.safe_load(value)
         except yaml.YAMLError as error:
             raise ValueError(f"invalid codec_config YAML: {error}") from error
     if not isinstance(value, dict):
         raise ValueError("codec_config must be a YAML mapping")
+    for key in ("dataset_config", "extra_kwargs", "eval_config", "backend"):
+        if key in value:
+            value = value[key]
+            if not isinstance(value, dict):
+                raise ValueError(f"{key} must be a YAML mapping")
     if "codec" in value:
         value = value["codec"]
         if not isinstance(value, dict):
@@ -190,7 +181,7 @@ def _get_processor(model_type: str, processor_name: str, codec_config: dict):
             return proc
         extra = {"rt_pad_label_mask_ratio": 0.0, "codec_patch_size": patch_size,
                  "codec_block_size": block_size,
-                 "default_text_hz": 13}
+                 "default_text_hz": "auto"}
         from lmms_engine.datasets.processor.config import ProcessorConfig
         from lmms_engine.mapping_func import DATAPROCESSOR_MAPPING
 
@@ -209,32 +200,28 @@ def _get_processor(model_type: str, processor_name: str, codec_config: dict):
         return proc
 
 
-def _get_sparse(video_path: str, duration, codec_config: dict):
+def _get_sparse(video_path: str, duration, codec_config: dict, *, start=0.0, end=None):
     config_key = json.dumps(codec_config, sort_keys=True, separators=(",", ":"))
-    key = (os.path.abspath(video_path), round(float(duration or 0.0), 3), config_key)
+    key = (os.path.abspath(video_path), round(float(duration or 0.0), 3), config_key, start, end)
     with _LOCK:
         cached = _SPARSE_CACHE.get(key)
     if cached is not None:
         return cached
 
     from aero_realtime.dataset.aero_realtime_stream.iterable import (
+        AeroRealtimeStreamIterableDataset,
         preprocess_video,
     )
-    from codec_prep.audio import build_clip_audio
 
-    from codec_prep.audio import probe_video_duration
-
-    actual_duration = probe_video_duration(video_path) or duration or 0.0
-    sparse = preprocess_video(video_path, codec_config, float(actual_duration))
-    waveform = build_clip_audio(
-        video_path=video_path,
-        target_sr=16000,
-        clip_start=0.0,
-        clip_end=None,
+    actual_duration = float(
+        AeroRealtimeStreamIterableDataset._probe_video_duration(video_path) or duration or 0.0
     )
+    sparse = preprocess_video(video_path, codec_config, actual_duration, start=start, end=end)
+    clip_end = min(actual_duration, end) if end is not None else actual_duration
+    result = (sparse, max(0.0, clip_end - start))
     with _LOCK:
-        _SPARSE_CACHE[key] = (sparse, waveform)
-    return sparse, waveform
+        _SPARSE_CACHE[key] = result
+    return result
 
 
 def _build_sample(
@@ -242,21 +229,35 @@ def _build_sample(
     data_folder: str,
     model_type: str,
     processor_name: str,
-    text_hz,
     codec_config: dict,
 ):
-    messages = _parse_messages(row.get("messages"))
-    url = _video_url(messages)
-    if not url:
-        raise ValueError("row has no video_url")
+    from aero_realtime.dataset.aero_realtime_stream.iterable import (
+        _is_realtime,
+        _messages,
+        _video_request,
+    )
+    from lmms_engine.datasets.iterable.aero_realtime_iterable_dataset import AeroRealtimeIterableDataset
+
+    messages, messages_json = _messages(row)
+    url, clip_start, clip_end = _video_request(messages, row.get("duration"))
     abs_url = url if os.path.isabs(url) else os.path.join(data_folder, url)
     if not os.path.exists(abs_url):
         raise FileNotFoundError(f"video not found: {abs_url}")
-    sparse, waveform = _get_sparse(abs_url, row.get("duration"), codec_config)
+    sparse, clip_duration = _get_sparse(
+        abs_url, row.get("duration"), codec_config, start=clip_start, end=clip_end
+    )
     proc = _get_processor(model_type, processor_name, codec_config)
+    audio_source = SimpleNamespace(_probe_video_duration=AeroRealtimeIterableDataset._probe_video_duration)
+    waveform = AeroRealtimeIterableDataset._extract_audio_from_video(
+        audio_source, abs_url, target_sr=16000, offset=clip_start, duration=clip_duration
+    )
+    if row.get("user_audio"):
+        waveform = AeroRealtimeIterableDataset._mix_user_audio_onto_track(
+            base=waveform, user_audio_entries=row["user_audio"], target_sr=16000, data_folder=data_folder
+        )
     sample = proc.process_prepared(
-        messages_json=row["messages"] if isinstance(row["messages"], str) else json.dumps(row["messages"]),
-        realtime=bool(row["realtime"]),
+        messages_json=messages_json,
+        realtime=bool(row["realtime"]) if row.get("realtime") is not None else _is_realtime(messages),
         sparse_patches=sparse.patches,
         sparse_positions=sparse.patch_positions,
         frame_pts=sparse.frame_pts,
@@ -265,7 +266,7 @@ def _build_sample(
         frame_gop_ids=sparse.frame_gop_ids,
         audio_waveform=waveform,
         audio_sampling_rate=16000,
-        text_hz=int(text_hz) if text_hz else None,
+        video_duration=clip_duration,
     )
     return proc, sparse, waveform, sample, abs_url
 
@@ -514,13 +515,12 @@ def _build_frames_response(body: dict) -> dict:
     data_folder = body.get("data_folder") or DEFAULT_DATA_ROOT
     model_type = body.get("model_type") or "stream"
     processor_name = body.get("processor_name") or DEFAULT_STREAM_CKPT
-    text_hz = body.get("text_hz")
     frame_side = int(body.get("frame_side") or 512)
     codec_config = _parse_codec_config(body.get("codec_config"))
 
     row = _row(parquet, index)
     proc, sparse, waveform, sample, abs_url = _build_sample(
-        row, data_folder, model_type, processor_name, text_hz, codec_config
+        row, data_folder, model_type, processor_name, codec_config
     )
     grid_hw = tuple(int(x) for x in sparse.frame_grid_hw[0]) if sparse.frame_grid_hw else (0, 0)
     frame_patches = _frame_patches(sparse)
@@ -538,6 +538,7 @@ def _build_frames_response(body: dict) -> dict:
 
     return {
         "model_type": model_type,
+        "codec_mode": codec_config.get("mode", "select"),
         "processor_name": processor_name,
         "grid_hw": list(grid_hw),
         "num_source_frames": len(sparse.frame_pts),
@@ -560,11 +561,15 @@ def _frame_image(
     codec_config: dict,
     order: int | None = None,
 ) -> str:
+    from aero_realtime.dataset.aero_realtime_stream.iterable import _messages, _video_request
+
     row = _row(parquet, index)
-    messages = _parse_messages(row.get("messages"))
-    url = _video_url(messages)
+    messages, _ = _messages(row)
+    url, clip_start, clip_end = _video_request(messages, row.get("duration"))
     abs_url = url if url and os.path.isabs(url) else os.path.join(data_folder or DEFAULT_DATA_ROOT, url or "")
-    sparse, _waveform = _get_sparse(abs_url, row.get("duration"), codec_config)
+    sparse, _clip_duration = _get_sparse(
+        abs_url, row.get("duration"), codec_config, start=clip_start, end=clip_end
+    )
     if frame_id is None:
         if order is None:
             raise ValueError("frame_id or order is required")
@@ -793,12 +798,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
     <select id="modelType">
       <option value="stream">stream</option>
     </select>
-    <label>text_hz</label>
-    <select id="textHz">
-      <option value="">default</option>
-      <option value="13">13</option>
-      <option value="25">25</option>
-    </select>
+    <span class="muted">text_hz: auto</span>
     <button id="loadBtn">Load rows</button>
   </div>
   <div class="rowbar">
@@ -812,26 +812,11 @@ INDEX_HTML = r"""<!DOCTYPE html>
   </div>
   <details style="margin-top:10px">
     <summary class="muted">Codec config (YAML)</summary>
-    <textarea id="codecConfig" spellcheck="false">codec:
-  frame_sampling_mode: fps
-  sample_fps: 30
-  sample_fps_by_duration:
-    - max_duration_sec: 120
-      sample_fps: 30
-    - max_duration_sec: 540
-      sample_fps: 8
-    - max_duration_sec: 1800
-      sample_fps: 2
-    - sample_fps: 1
-  grouping_mode: fixed
-  group_size: 32
-  images_per_group: 2
-  patch_size: 16
-  block_size: 2
-  max_pixels: 360448
-  avoid_keyframes: false
-  thread_count: 1
-  decode_backend: cv_reader_pixels</textarea>
+    <textarea id="codecConfig" spellcheck="false">__DEFAULT_CODEC_YAML__</textarea>
+    <div class="muted">mode: select / merge · fps_strategy: max_frames / legacy_duration</div>
+    <div class="muted">max_frames caps sampled frames; sample_fps_by_duration applies only to legacy_duration.</div>
+    <div class="muted">Select: score_source: bitcost / bitcost_mv · retain_ratio: null or (0, 1] · motion_compensate: median / none.</div>
+    <div class="muted">Merge uses the merge mapping and requires patch_size: 16, block_size: 2. Select scoring and grouping options do not apply.</div>
   </details>
 </header>
 
@@ -842,10 +827,10 @@ INDEX_HTML = r"""<!DOCTYPE html>
       <div id="messages" class="muted">Load a parquet and pick a row.</div>
     </section>
     <section id="framesSection" style="display:none">
-      <h2>Frames &amp; codec-selected patches <span class="muted" id="frameMeta"></span></h2>
+      <h2>Frames &amp; codec patches <span class="muted" id="frameMeta"></span></h2>
       <div class="legend">
-        <span class="item"><i class="swatch" style="background:#22c55e"></i>kept patch (codec)</span>
-        <span class="item"><i class="swatch" style="background:#101216;border:1px solid #555"></i>dropped patch (dimmed)</span>
+        <span class="item"><i class="swatch" style="background:#22c55e"></i><span id="keptLegend">selected patch</span></span>
+        <span class="item"><i class="swatch" style="background:#101216;border:1px solid #555"></i><span id="droppedLegend">dropped patch (dimmed)</span></span>
       </div>
       <div class="frame-controls">
         <button id="secondPrev">&#8592; Prev second</button>
@@ -977,7 +962,6 @@ async function generateFrames() {
       parquet, index,
       data_folder: $("dataFolder").value.trim(),
       model_type: $("modelType").value,
-      text_hz: $("textHz").value || null,
       codec_config: $("codecConfig").value,
     };
     const data = await postJSON("/api/frames", body);
@@ -1021,7 +1005,9 @@ function renderFrames(data) {
   stopSecondPlayback();
   CUR = 0;
   $("frameMeta").textContent =
-    `(model=${data.model_type}, grid ${data.grid_hw.join("x")}, ${data.num_frames} codec-sampled frames across ${data.seconds.length} seconds)`;
+    `(model=${data.model_type}, codec=${data.codec_mode}, grid ${data.grid_hw.join("x")}, ${data.num_frames} codec-sampled frames across ${data.seconds.length} seconds)`;
+  $("keptLegend").textContent = data.codec_mode === "merge" ? "merged tile anchor" : "selected patch";
+  $("droppedLegend").textContent = data.codec_mode === "merge" ? "outside tile anchors (dimmed)" : "dropped patch (dimmed)";
   SECONDS = data.seconds;
   const select = $("secondSelect");
   select.innerHTML = "";
@@ -1096,7 +1082,7 @@ function showFrame(offset) {
   }
   const meta = FRAMES.frames[second.frame_indices[CUR]];
   $("frameInfo").textContent =
-    `${second.second}–${second.second + 1}s · frame ${CUR + 1}/${count} · ${meta.sec}s · src#${meta.src_index} · ${meta.selected_count}/${FRAMES.grid_hw[0] * FRAMES.grid_hw[1]} kept`;
+    `${second.second}–${second.second + 1}s · frame ${CUR + 1}/${count} · ${meta.sec}s · src#${meta.src_index} · ${meta.selected_count}/${FRAMES.grid_hw[0] * FRAMES.grid_hw[1]} ${FRAMES.codec_mode === "merge" ? "anchor patches" : "kept"}`;
   const img = new Image();
   img.onload = () => {
     if (request !== FRAME_REQUEST) return;
@@ -1224,6 +1210,9 @@ $("dataFolder").value = "/sn-post/kckczhang/data/LLaVA-Video-178K";
 </body>
 </html>
 """
+INDEX_HTML = INDEX_HTML.replace(
+    "__DEFAULT_CODEC_YAML__", yaml.safe_dump({"codec": DEFAULT_CODEC_CONFIG}, sort_keys=False)
+)
 
 
 def main() -> int:

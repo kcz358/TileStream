@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import io
 import json
@@ -9,6 +10,7 @@ import math
 import os
 import re
 import struct
+import subprocess
 import threading
 from pathlib import Path
 
@@ -63,9 +65,11 @@ def catalog(root):
             run["model"] = backend.get("model") or run.get("model") or Path(run["directory"]).name
             run["codec"] = backend.get("codec", {})
             run["cache_root"] = backend.get("codec_cache_root") or ""
+            run["recent_video"] = backend.get("recent_video") or {}
         except (OSError, ValueError, yaml.YAMLError) as error:
             errors.append(f"{config_path}: {error}")
-            run.update(model=run.get("model") or run["id"], codec={}, cache_root="")
+            run.update(model=run.get("model") or run["id"], codec={}, cache_root="", recent_video={})
+        run["codec_yaml"] = yaml.safe_dump({"codec": run["codec"]}, sort_keys=False)
         run["tasks"] = sorted(set(run["samples"]) | set(run["metrics"]))
     return {"root": str(directory), "runs": list(runs.values()), "errors": errors}
 
@@ -111,6 +115,132 @@ def _prediction(sample):
     return json.dumps([sample.get("filtered_resps", sample.get("resps")), payload], sort_keys=True, ensure_ascii=False)
 
 
+def _question_text(doc):
+    if doc.get("task") == "REC":
+        return f"How many times did they {doc.get('activity', '')}?"
+    if doc.get("task") == "SSR":
+        return "Is this step currently being performed? " + "; ".join(dict.fromkeys(
+            turn.get("step", "") for turn in doc.get("test_info", [])
+        ))
+    if doc.get("question"):
+        question = doc["question"]
+        return question.get("text", "") if isinstance(question, dict) else question
+    if doc.get("qa"):
+        return "\n".join(turn.get("question", "") for turn in doc["qa"])
+    conversation = doc.get("conversation") or []
+    if conversation:
+        return conversation[0].get("content") or conversation[-1].get("human", "")
+    return ""
+
+
+def _sample_view(sample):
+    doc = sample.get("doc") or {}
+    view = {
+        "question": _question_text(doc),
+        "reference": sample.get("target") if sample.get("target") is not None else doc.get("answer"),
+        "response": sample.get("filtered_resps", sample.get("resps")),
+        "options": doc.get("options") or doc.get("vocab"),
+        "rounds": [],
+        "note": "",
+    }
+    fpsbench = sample.get("fpsbench_accuracy")
+    if isinstance(fpsbench, dict):
+        view["options"] = fpsbench.get("presented_choices") or doc.get("question", {}).get("choices")
+        view["reference"] = fpsbench.get("correct_answer")
+        view["response"] = fpsbench.get("raw_response")
+    forward = sample.get("forward_acc")
+    if forward:
+        prompts = _ovo_prompts(forward)
+        view["reference"] = None
+        view["response"] = None
+        view["note"] = {
+            "CRR": "Each round asks whether the latest video content provides enough information to answer the question. The scored reference is Yes/No.",
+            "SSR": "Each round asks whether its specified step is currently being performed. The scored reference is Yes/No.",
+            "REC": "Each round asks for the action count so far. The scored reference is that round's count.",
+        }[forward["task"]]
+        for index, turn in enumerate(forward["test_info"]):
+            view["rounds"].append({
+                "index": index,
+                "time": turn.get("realtime"),
+                "question": prompts[index],
+                "reference": turn["count"] if forward["task"] == "REC" else "No" if turn["type"] == 0 else "Yes",
+                "response": turn.get("response"),
+                "clip": f"{forward['id']}_{index}.mp4",
+            })
+        return view
+    for key in ("back_real_acc", "streamingbench_mcq_acc"):
+        record = sample.get(key)
+        if isinstance(record, dict):
+            view["reference"] = record.get("ground_truth")
+            view["response"] = record.get("response")
+    qa = sample.get("omnimmi_qa")
+    if qa:
+        if qa.get("episode"):
+            view["reference"] = None
+            view["response"] = None
+            view["note"] = "Questions and references are per turn. Model prompts below are reconstructed using saved prior predictions."
+            for index, turn in enumerate(qa["qa"]):
+                question = turn["question"]
+                if qa["kind"] == "md" and index:
+                    question = question.replace("##ANSWER##", qa["qa"][index - 1].get("pred", ""))
+                if qa["kind"] == "sg":
+                    context = "".join(f"user\n{prior['question']}\nassistant\n{prior.get('pred', '')}\n" for prior in qa["qa"][:index])
+                    question = f"{context}user\n{question}\nassistant\n"
+                view["rounds"].append({
+                    "index": index, "time": turn.get("timestamp"), "question": question,
+                    "reference": turn.get("answer"), "response": turn.get("pred"),
+                })
+        else:
+            view["reference"] = qa.get("answer")
+            view["response"] = qa.get("pred")
+    pt = sample.get("omnimmi_proactive_turntaking")
+    if pt:
+        view["question"] = "\n".join(f"{key}\n{value}" for turn in pt.get("conversation", []) for key, value in turn.items())
+        view["reference"] = "Remain silent (empty output or a prediction starting with <2>)."
+        view["response"] = pt.get("pred")
+    alert = sample.get("omnimmi_proactive_alerting")
+    if alert:
+        view["reference"] = alert.get("answer")
+        view["response"] = alert.get("pred")
+    proactive = sample.get("streamingbench_proactive")
+    if proactive:
+        view["reference"] = {"output": proactive.get("ground_truth_output"), "time": proactive.get("ground_truth_time")}
+        view["response"] = proactive.get("answer")
+        view["note"] = "Polling asks for Yes/No; the final query asks for the output. See the saved timed dialogue below."
+    pvqa = sample.get("proactive_video_qa_pauc")
+    if pvqa:
+        view["question"] = pvqa.get("question") or view["question"]
+        view["reference"] = doc.get("answer")
+        view["response"] = pvqa.get("model_response_list", [])
+    if isinstance(view["options"], str):
+        try:
+            view["options"] = ast.literal_eval(view["options"])
+        except (SyntaxError, ValueError):
+            pass
+    if doc.get("options") and isinstance(view["options"], (list, tuple)):
+        view["options"] = [
+            str(option) if str(option).startswith(f"{chr(65 + index)}.") else f"{chr(65 + index)}. {option}"
+            for index, option in enumerate(view["options"])
+        ]
+    return view
+
+
+def _ovo_prompts(doc):
+    try:
+        from lmms_eval.tasks.ovobench.utils import build_prompt
+    except ModuleNotFoundError as error:
+        if error.name != "lmms_eval":
+            raise
+        python = Path(__file__).resolve().parents[1] / ".venv-eval/bin/python"
+        result = subprocess.run(
+            [str(python), "-c", ("import json, sys; from lmms_eval.tasks.ovobench.utils import build_prompt; "
+             "doc = json.load(sys.stdin); json.dump([build_prompt(doc, i).strip() for i in range(len(doc['test_info']))], sys.stdout)")],
+            input=json.dumps(doc), text=True, capture_output=True, check=True,
+        )
+        return json.loads(result.stdout)
+    return [build_prompt(doc, index).strip() for index in range(len(doc["test_info"]))]
+
+
 def comparison(body):
     runs = _selected(body)
     task = body["task"]
@@ -127,7 +257,7 @@ def comparison(body):
         rows.append({
             "key": entry["key"],
             "label": str(doc.get("question_id", doc.get("id", doc.get("video", doc.get("video_id", entry["key"]))))),
-            "question": str(doc.get("question", "")),
+            "question": _question_text(doc),
             "present": len(entry["present"]),
             "different": len(entry["present"]) != len(runs) or len(set(entry["predictions"])) > 1,
         })
@@ -135,7 +265,7 @@ def comparison(body):
 
 
 def _cache_index(root, codec):
-    fingerprint = hashlib.sha256(json.dumps(codec, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    fingerprint = _codec_fingerprint(codec)
     directory = Path(root).expanduser() / fingerprint
     if not directory.is_dir():
         return []
@@ -157,6 +287,10 @@ def _cache_index(root, codec):
     return entries
 
 
+def _codec_fingerprint(codec):
+    return hashlib.sha256(json.dumps(codec, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
 def _media_entries(run, doc, override):
     root = override or run.get("cache_root")
     if not root:
@@ -167,7 +301,14 @@ def _media_entries(run, doc, override):
         Path(root).expanduser().parent / "huggingface",
         Path(os.environ.get("HF_HOME", "~/.cache/huggingface")).expanduser(),
     }
-    if task.startswith("ovo_"):
+    if task == "fpsbench":
+        start = float(doc["time"]["clip_start_sec"])
+        end = float(doc["time"]["clip_end_sec"])
+        filename = f"{doc['id']}_{start:g}-{end:g}.mp4"
+
+        def matches(entry):
+            return Path(entry["source"]).name == filename
+    elif task.startswith("ovo_"):
         for hf_root in hf_roots:
             base = hf_root / "ovobench/chunked_videos"
             if task == "ovo_forward":
@@ -178,10 +319,8 @@ def _media_entries(run, doc, override):
         def matches(entry):
             path = Path(entry["source"])
             return "ovobench" in path.parts and (path.stem.startswith(prefix) if prefix else path.name == f"{doc.get('id')}.mp4")
-    elif doc.get("question_id"):
+    elif re.fullmatch(r"(.+)_sample_(\d+)_(\d+)", str(doc.get("question_id", ""))):
         match = re.fullmatch(r"(.+)_sample_(\d+)_(\d+)", str(doc["question_id"]))
-        if not match:
-            return []
         from importlib.util import module_from_spec, spec_from_file_location
 
         media_file = Path(__file__).resolve().parents[1] / "src/aero_realtime/eval/tasks/streamingbench/media.py"
@@ -207,7 +346,7 @@ def _media_entries(run, doc, override):
         def matches(entry):
             source = Path(entry["source"])
             return source.name == Path(video).name or source.stem == video
-    fingerprint = hashlib.sha256(json.dumps(run.get("codec", {}), sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    fingerprint = _codec_fingerprint(run.get("codec", {}))
     found = []
     for source in dict.fromkeys(candidates):
         source = os.path.abspath(source)
@@ -231,7 +370,14 @@ def sample_detail(body):
         sample = _samples(path).get(body["key"]) if path else None
         run["task"] = body["task"]
         media = _media_entries(run, sample.get("doc", {}), body.get("cache_root")) if sample else []
-        columns.append({"id": run["id"], "model": run["model"], "date": run["date"], "sample": sample, "media": media})
+        columns.append({
+            **{key: run[key] for key in ("id", "model", "date", "codec", "codec_yaml", "recent_video")},
+            "cache_root": body.get("cache_root") or run["cache_root"],
+            "codec_fingerprint": _codec_fingerprint(run["codec"]),
+            "sample": sample,
+            "view": _sample_view(sample) if sample else None,
+            "media": media,
+        })
     return {"columns": columns}
 
 
@@ -239,14 +385,30 @@ def cache_metadata(path):
     from safetensors import safe_open
 
     with safe_open(path, framework="np") as handle:
+        required = {"patches", "patch_positions", "frame_pts", "frame_patch_counts", "source_grid_hw"}
+        if not required <= set(handle.keys()):
+            raise ValueError(f"incomplete codec cache: {path}")
+        metadata = handle.metadata() or {}
         pts = handle.get_tensor("frame_pts").tolist()
         counts = handle.get_tensor("frame_patch_counts").tolist()
-        audio_shape = handle.get_slice("audio_waveform").get_shape() if "audio_waveform" in handle.keys() else [0]
-    windows = max(math.ceil(audio_shape[0] / 16000), math.floor(max(pts, default=0)) + 1)
+        grids = handle.get_tensor("source_grid_hw").tolist()
+        patch_size = handle.get_slice("patches").get_shape()[-1]
+        audio_shape = handle.get_slice("audio_waveform").get_shape() if "audio_waveform" in set(handle.keys()) else [0]
+    windows = max(math.ceil(audio_shape[0] / 16000), math.floor(max(pts)) + 1 if pts else 0)
     seconds = [{"second": second, "frames": []} for second in range(windows)]
-    for index, (pts, count) in enumerate(zip(pts, counts)):
-        seconds[max(0, int(pts))]["frames"].append({"index": index, "pts": pts, "patches": count})
-    return {"seconds": seconds, "num_frames": len(counts)}
+    for index, (timestamp, count, grid) in enumerate(zip(pts, counts, grids)):
+        seconds[max(0, int(timestamp))]["frames"].append({
+            "index": index, "pts": timestamp, "patches": count, "grid_hw": grid,
+        })
+    return {
+        "seconds": seconds,
+        "num_frames": len(counts),
+        "num_patches": sum(counts),
+        "patch_size": patch_size,
+        "audio_duration": audio_shape[0] / 16000,
+        "codec_fingerprint": metadata.get("codec_fingerprint"),
+        "source": metadata.get("source_path"),
+    }
 
 
 def cache_preview(path, second, side=384):

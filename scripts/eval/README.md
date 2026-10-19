@@ -23,6 +23,11 @@ variable for other hardware or tasks. For example, a 4-GPU TP model can use
 
 ## Recent-video baseline
 
+Set `eval_config.backend.codec.mode=full` and
+`eval_config.backend.codec.max_frames=256` to retain complete frames without
+patch selection or merging. This uses the same time sampling and resolution
+as codec evaluation and has its own cache fingerprint.
+
 The stream runner can preprocess only the last `seconds` before each video's
 `video_end`, uniformly sampling up to `frames` source frames with the selected
 codec. Enable it with Hydra overrides:
@@ -44,3 +49,8 @@ Frame timestamps remain on the original stream timeline. Recent-video inputs
 are preprocessed from the source, since full-video codec caches use a different
 frame sample and grouping. Audio and question schedules keep their existing
 behavior. SQA, OVO forward, and proactive keep their existing preprocessing.
+
+For the last 4 seconds at 1 fps (up to 4 frames), set `seconds=4`, `frames=4`,
+and `eval_config.backend.recent_video.fps=1`. When `fps` is null, sampling uses
+uniform count. With `fps` set, shorter prefixes contain fewer frames at that
+rate.

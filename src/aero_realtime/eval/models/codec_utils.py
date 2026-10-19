@@ -10,6 +10,7 @@ import os
 import subprocess
 import tempfile
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Any
 
 import av
@@ -67,6 +68,25 @@ def _video_fps(path: str) -> float:
 def _video_duration(path: str) -> float:
     with av.open(path) as container:
         return float(container.duration or 0) / av.time_base
+
+
+@lru_cache(maxsize=1)
+def _configure_merge_reader() -> None:
+    from codec_video_prep import cv_reader_fast
+
+    read_segment = cv_reader_fast.read_video_fast_selected_segment
+
+    def read_with_guard(path, frame_ids, seek_frame, end_frame, **kwargs):
+        frames = read_segment(path, frame_ids, seek_frame, end_frame, **kwargs)
+        if {int(frame["frame_idx"]) for frame in frames} != set(frame_ids):
+            guard = max(1, math.ceil(_video_fps(path) * 2))
+            frames = read_segment(
+                path, frame_ids, max(0, seek_frame - guard), end_frame + guard,
+                **kwargs,
+            )
+        return frames
+
+    cv_reader_fast.read_video_fast_selected_segment = read_with_guard
 
 
 def codec_args(
@@ -249,21 +269,34 @@ def preprocess_codec_video(
     start: float = 0.0,
     end: float | None = None,
     num_frames: int | None = None,
+    sample_fps: float | None = None,
 ) -> CodecVideo:
     mode = codec_config.get("mode", "select")
-    if mode not in ("select", "merge"):
-        raise ValueError("codec mode must be select or merge")
-    if start != 0.0 or end is not None or num_frames is not None:
-        return _preprocess(
-            path, codec_config, max_duration=max_duration,
-            start=start, end=end, num_frames=num_frames,
-        )
-    if mode == "merge":
+    if mode not in ("select", "merge", "full"):
+        raise ValueError("codec mode must be select, merge, or full")
+    if start != 0.0 or end is not None or num_frames is not None or sample_fps is not None:
+        try:
+            return _preprocess(
+                path, codec_config, max_duration=max_duration,
+                start=start, end=end, num_frames=num_frames, sample_fps=sample_fps,
+            )
+        except RuntimeError as exc:
+            if mode not in ("merge", "full") or "native decoder did not return every sampled source frame" not in str(exc):
+                raise
+            with av.open(path) as container:
+                start_time = container.streams.video[0].start_time or 0
+            if not start_time:
+                raise
+            return _preprocess_with_normalized_timestamps(
+                path, codec_config, max_duration,
+                start=start, end=end, num_frames=num_frames, sample_fps=sample_fps,
+            )
+    if mode in ("merge", "full"):
         with av.open(path) as container:
             start_time = container.streams.video[0].start_time or 0
         if start_time:
             return _preprocess_with_normalized_timestamps(
-                path, codec_config, max_duration, start_time
+                path, codec_config, max_duration
             )
         return _preprocess(path, codec_config, max_duration=max_duration)
     if max_duration is not None:
@@ -277,7 +310,8 @@ def preprocess_codec_video(
 
 
 def _preprocess_with_normalized_timestamps(
-    path: str, codec_config: dict[str, Any], max_duration: float | None, start_time: int
+    path: str, codec_config: dict[str, Any], max_duration: float | None,
+    **sampling: Any,
 ) -> CodecVideo:
     with tempfile.TemporaryDirectory(prefix="aero-merge-") as directory:
         converted = f"{directory}/video.mp4"
@@ -295,14 +329,15 @@ def _preprocess_with_normalized_timestamps(
                 "copy",
                 "-an",
                 "-bsf:v",
-                f"setts=pts=PTS-({start_time}):dts=DTS-({start_time})",
+                # Separate PTS/DTS origins preserve the final reordered frame.
+                "setts=pts=PTS-STARTPTS:dts=DTS-STARTPTS",
                 "-avoid_negative_ts",
                 "disabled",
                 converted,
             ],
             check=True,
         )
-        return _preprocess(converted, codec_config, max_duration=max_duration)
+        return _preprocess(converted, codec_config, max_duration=max_duration, **sampling)
 
 
 def _preprocess_with_transcode(
@@ -328,6 +363,7 @@ def _preprocess(
     start: float = 0.0,
     end: float | None = None,
     num_frames: int | None = None,
+    sample_fps: float | None = None,
 ) -> CodecVideo:
     from codec_video_prep import run_preinfer_memory
 
@@ -346,6 +382,8 @@ def _preprocess(
         raise ValueError("video bounds select an empty clip")
     if num_frames is not None and (num_frames < 1 or int(num_frames) != num_frames):
         raise ValueError("num_frames must be a positive integer")
+    if sample_fps is not None and (not math.isfinite(sample_fps) or sample_fps <= 0):
+        raise ValueError("sample_fps must be finite and positive")
     meta = None
     sampling_duration = None
     if codec_config.get("frame_sampling_mode", "fps") == "fps" or (
@@ -371,6 +409,14 @@ def _preprocess(
         sampling_config = {
             **codec_config, "frame_sampling_mode": "uniform_count", "max_frames": None,
         }
+    if sample_fps is not None:
+        fps_frame_budget = max(1, math.ceil((duration - start) * sample_fps))
+        if num_frames is not None:
+            fps_frame_budget = min(fps_frame_budget, num_frames)
+        sampling_config = {
+            **codec_config, "frame_sampling_mode": "fps", "sample_fps": sample_fps,
+            "fps_strategy": "max_frames", "max_frames": fps_frame_budget,
+        }
     args = codec_args(
         sampling_config,
         duration - start,
@@ -379,11 +425,14 @@ def _preprocess(
     )
     if max_duration is not None or start > 0 or end is not None:
         args.update(start=start, end=duration)
-    if num_frames is not None:
+    if num_frames is not None and sample_fps is None:
         args["num_sampled_frames"] = int(num_frames)
+    if codec_config.get("mode") == "full":
+        return _preprocess_full_video(path, args)
     if codec_config.get("mode", "select") == "merge":
         from codec_video_prep import CodecMergeConfig
 
+        _configure_merge_reader()
         if (args["patch"], args["block_size"]) != (16, 2):
             raise ValueError("codec merge mode requires patch_size=16 and block_size=2")
         merge_config = CodecMergeConfig(
@@ -513,6 +562,54 @@ def _restore_codec_video(result, path: str, args: dict[str, Any]) -> CodecVideo:
         frame_pts=[frame_id / fps for frame_id in frame_ids],
         frame_patch_counts=counts,
         source_grid_hw=[(grid_h, grid_w)] * len(frame_ids),
+    )
+
+
+def _preprocess_full_video(path: str, args: dict[str, Any]) -> CodecVideo:
+    from codec_selector.core.config import BitcostReadinessConfig
+    from codec_selector.core.probe import probe_video
+    from codec_selector.plugins.samplers.basic import sample_frames
+    from codec_selector.codec_patch_gop.utils import smart_resize
+    from codec_video_prep import cv_reader_fast
+
+    config = BitcostReadinessConfig(
+        video=path, out_dir="", **{key: value for key, value in args.items() if key != "thread_count"}
+    ).normalized()
+    meta = probe_video(path)
+    frame_ids, _ = sample_frames(meta, config)
+    frame_ids = list(dict.fromkeys(frame_ids))
+    height, width = smart_resize(
+        meta.height, meta.width, factor=config.patch * config.block_size,
+        max_pixels=config.max_pixels,
+    )
+    _configure_merge_reader()
+    items = cv_reader_fast.read_video_fast_selected_segment(
+        path, frame_ids, frame_ids[0], frame_ids[-1],
+        thread_count=args["thread_count"], export_pixels=1,
+        out_w=width, out_h=height,
+    )
+    if [int(item["frame_idx"]) for item in items] != frame_ids:
+        raise RuntimeError("native decoder did not return every sampled source frame")
+    pixels = torch.from_numpy(
+        np.stack([item["pixels"] for item in items])[..., ::-1].copy()
+    ).permute(0, 3, 1, 2)
+    grid_h, grid_w = pixels.shape[-2] // config.patch, pixels.shape[-1] // config.patch
+    block = config.block_size
+    patches = pixels.reshape(len(items), 3, grid_h // block, block, config.patch,
+                             grid_w // block, block, config.patch)
+    patches = patches.permute(0, 2, 5, 3, 6, 1, 4, 7).reshape(-1, 3, config.patch, config.patch)
+    positions = [(ordinal, h + dh, w + dw) for ordinal in range(len(items))
+                 for h in range(0, grid_h, block) for w in range(0, grid_w, block)
+                 for dh in range(block) for dw in range(block)]
+    return CodecVideo(
+        patches=patches.unsqueeze(1).expand(-1, 2, -1, -1, -1),
+        positions=torch.tensor(positions, dtype=torch.long),
+        frame_pts=[
+            (frame_id if args.get("start") is not None else frame_id - frame_ids[0]) / meta.fps
+            for frame_id in frame_ids
+        ],
+        frame_patch_counts=[grid_h * grid_w] * len(items),
+        source_grid_hw=[(grid_h, grid_w)] * len(items),
     )
 
 
