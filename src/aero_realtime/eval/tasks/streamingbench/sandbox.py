@@ -6,9 +6,8 @@ Three interaction shapes share one task class, selected by task name:
 - ordinary MCQ (real-time / contextual / omni-source): one question per unit.
   The prefix up to the question timestamp is streamed and the MCQ prompt is
   injected in the final window.
-- sequential question answering: one video unit. Every question is injected at
-  its own timestamp and its answer accumulates into the context of later
-  questions.
+- sequential question answering: one video unit with independent prefix
+  requests. Previous questions and answers are passed as text to later rounds.
 - proactive output: one question per unit. The model is polled once per second
   with a yes/no trigger query until it answers yes, then asked for the final
   answer on the same clip.
@@ -198,7 +197,7 @@ class StreamingBenchTask(Task):
         if self.kind == "proactive":
             return [self._proactive_sample(self.docs[unit_id], model)]
         if self.kind == "sqa":
-            return [self._sqa_sample(unit_id, model)]
+            return self._sqa_samples(unit_id, model)
         return [self._ordinary_sample(self.docs[unit_id], model)]
 
     def _ordinary_sample(self, doc: dict[str, Any], model) -> StreamSample:
@@ -211,29 +210,30 @@ class StreamingBenchTask(Task):
             return prompt if second == timestamp else ""
 
         return StreamSample(
-            codec=model.preprocess(video, video_end=timestamp),
+            codec=model.preprocess(video, video_start=0.0, video_end=timestamp),
             audio=audio,
             text_at=text_at,
             total_windows=timestamp + 1,
             start_second=timestamp,
         )
 
-    def _sqa_sample(self, unit_id: int, model) -> StreamSample:
+    def _sqa_samples(self, unit_id: int, model) -> list[StreamSample]:
         group = self._sqa_group(unit_id)
         docs = [self.docs[doc_id] for doc_id in group]
-        timestamps = [parse_timestamp(doc["time_stamp"]) for doc in docs]
         video = self.media.video_path(docs[0]["question_id"])
         audio = model.load_audio(video)
+        history = [""] * len(docs)
 
-        def text_at(second: int, texts: dict[int, str]) -> str:
-            for position, doc in enumerate(docs):
-                if timestamps[position] != second:
-                    continue
+        def question_hook(position: int, timestamp: int):
+            def text_at(second: int, texts: dict[int, str]) -> str:
+                if second != timestamp:
+                    return ""
+                doc = docs[position]
                 context = "Here are the contextual information related to the video. Please answer the questions based on the contextual information: "
                 for prior in range(position):
                     prior_doc = docs[prior]
                     options = _format_options(_coerce_options(prior_doc.get("options")))
-                    answer = texts.get(timestamps[prior], "")
+                    answer = history[prior]
                     context += (
                         f"At timestamp {prior_doc['time_stamp']}, the following question "
                         f"and answer occurred: Question: {prior_doc['question']}; "
@@ -243,15 +243,61 @@ class StreamingBenchTask(Task):
                 if options:
                     return SQA_TEMPLATE.format(context, doc["question"], *options)
                 return MCQ_WITHOUT_OPTIONS_TEMPLATE.format(doc["question"])
-            return ""
+            return text_at
 
-        return StreamSample(
-            codec=model.preprocess(video),
-            audio=audio,
-            text_at=text_at,
-            total_windows=max(timestamps) + 1,
-            start_second=min(timestamps),
-        )
+        samples = []
+        for position, doc in enumerate(docs):
+            timestamp = parse_timestamp(doc["time_stamp"])
+            samples.append(StreamSample(
+                codec=model.preprocess(
+                    video, video_start=0.0, video_end=timestamp, recent_video=False,
+                ),
+                audio=audio,
+                text_at=question_hook(position, timestamp),
+                total_windows=timestamp + 1,
+                start_second=timestamp,
+                payload={"sqa_history": history},
+            ))
+        return samples
+
+    def evaluate(
+        self, model, unit_ids: list[int], *, batch_size: int | None = None,
+        prefetch_factor: int = 2, num_workers: int = 4,
+    ):
+        if self.kind != "sqa":
+            return super().evaluate(
+                model, unit_ids, batch_size=batch_size,
+                prefetch_factor=prefetch_factor, num_workers=num_workers,
+            )
+        from itertools import islice
+
+        from aero_realtime.eval.models.aero_stream_vllm import progress
+
+        size = max(1, batch_size or len(unit_ids) or 1)
+        factor, workers = max(1, prefetch_factor or 1), max(1, num_workers or 1)
+        if factor > 1 or workers > 1:
+            self.media
+            stream = self._prefetch_units(
+                unit_ids, model, max_prefetch=factor * size, workers=workers,
+            )
+        else:
+            stream = iter((unit_id, self.build(unit_id, model)) for unit_id in unit_ids)
+        results = []
+        bar = progress(total=len(unit_ids), desc=str(self.config.task))
+        try:
+            while batch := list(islice(stream, size)):
+                outputs = [[] for _ in batch]
+                for position in range(max(len(samples) for _, samples in batch)):
+                    active = [index for index, (_, samples) in enumerate(batch) if position < len(samples)]
+                    generated = model.generate([batch[index][1][position] for index in active])
+                    for index, output in zip(active, generated, strict=True):
+                        batch[index][1][position].payload["sqa_history"][position] = _final_text(output)
+                        outputs[index].append(output)
+                results.extend((unit_id, output) for (unit_id, _), output in zip(batch, outputs))
+                bar.update(len(batch))
+        finally:
+            bar.close()
+        return results
 
     def _proactive_sample(self, doc: dict[str, Any], model) -> StreamSample:
         start_time = parse_timestamp(doc["time_stamp"])
@@ -325,10 +371,8 @@ class StreamingBenchTask(Task):
             return [{PROACTIVE_METRIC: self._proactive_record(self.docs[unit_id], outputs[0])}]
         if self.kind == "sqa":
             group = self._sqa_group(unit_id)
-            timestamps = [parse_timestamp(self.docs[doc_id]["time_stamp"]) for doc_id in group]
-            texts = outputs[0].texts
             return [
-                {MCQ_METRIC: self._mcq_record(self.docs[doc_id], texts.get(timestamps[pos]))}
+                {MCQ_METRIC: self._mcq_record(self.docs[doc_id], _final_text(outputs[pos]))}
                 for pos, doc_id in enumerate(group)
             ]
         return [{MCQ_METRIC: self._mcq_record(self.docs[unit_id], _final_text(outputs[0]))}]

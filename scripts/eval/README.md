@@ -21,6 +21,22 @@ OVOBench Realtime, Backward, then Forward. Override any `AERO_*` environment
 variable for other hardware or tasks. For example, a 4-GPU TP model can use
 `AERO_NUM_SHARDS=2 AERO_TP=4` on an 8-GPU node.
 
+## Video interval sampling
+
+StreamingBench ordinary questions sample their own `[0, question_timestamp)`
+prefix with the configured frame budget. SQA also resamples that prefix for each
+round in a fresh request, carrying earlier questions and generated answers as
+text. OVO uses its released chunk clips, each with its own frame budget.
+
+The codec fingerprint stays unchanged when its settings stay unchanged.
+Interval cache filenames include a hash of `start/end`; whole-clip filenames
+remain compatible with existing caches. Rebuild StreamingBench interval caches
+using `prepare_codec_cache.py --tasks`, which collects the task's exact bounds.
+The `--video-list` option still prepares whole videos.
+Audio-only requests use separate waveform files with a fallback to existing
+whole-video caches, so obsolete whole-video tensors can be removed after
+preserving their audio.
+
 ## Recent-video baseline
 
 Set `eval_config.backend.codec.mode=full` and
@@ -42,13 +58,13 @@ python -m aero_realtime.eval task=streamingbench \
 ```
 
 The setting defaults to disabled; enabling it defaults to 1 second and 4 frames.
-StreamingBench uses the question timestamp as `video_end`; OVO backward/realtime
-uses the clip's video duration. The codec receives
+StreamingBench uses the question timestamp as `video_end`; all OVO splits
+use each clip's video duration. The codec receives
 `start=max(0, video_end-seconds)`, `end=video_end`, and uniform-count sampling.
 Frame timestamps remain on the original stream timeline. Recent-video inputs
 are preprocessed from the source, since full-video codec caches use a different
 frame sample and grouping. Audio and question schedules keep their existing
-behavior. SQA, OVO forward, and proactive keep their existing preprocessing.
+behavior. SQA and proactive keep their existing preprocessing.
 
 For the last 4 seconds at 1 fps (up to 4 frames), set `seconds=4`, `frames=4`,
 and `eval_config.backend.recent_video.fps=1`. When `fps` is null, sampling uses

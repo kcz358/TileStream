@@ -11,12 +11,16 @@ import os
 import re
 import struct
 import subprocess
+import tempfile
 import threading
 from pathlib import Path
 
 _SAMPLES = {}
 _CACHE_INDEX = {}
 _PREVIEWS = {}
+_GENERATED = {}
+_GENERATE_LOCK = threading.Lock()
+_GENERATED_DIRECTORY = tempfile.TemporaryDirectory(prefix="aero-eval-preview-")
 _LOCK = threading.Lock()
 _BASE_KEYS = {"doc", "doc_id", "doc_hash", "target", "resps", "filtered_resps"}
 
@@ -280,7 +284,7 @@ def _cache_index(root, codec):
             size = struct.unpack("<Q", handle.read(8))[0]
             header = json.loads(handle.read(size))
         source = header.get("__metadata__", {}).get("source_path")
-        if source:
+        if source and "patches" in header:
             entries.append({"path": str(path.resolve()), "source": source})
     with _LOCK:
         _CACHE_INDEX[signature] = entries
@@ -293,18 +297,19 @@ def _codec_fingerprint(codec):
 
 def _media_entries(run, doc, override):
     root = override or run.get("cache_root")
-    if not root:
-        return []
     task = run.get("task", "")
     candidates = []
     hf_roots = {
-        Path(root).expanduser().parent / "huggingface",
+        Path(root).expanduser().parent / "huggingface" if root else Path("~/.cache/huggingface").expanduser(),
         Path(os.environ.get("HF_HOME", "~/.cache/huggingface")).expanduser(),
     }
     if task == "fpsbench":
         start = float(doc["time"]["clip_start_sec"])
         end = float(doc["time"]["clip_end_sec"])
         filename = f"{doc['id']}_{start:g}-{end:g}.mp4"
+        for hf_root in hf_roots:
+            for extracted in (hf_root / "datasets/downloads/extracted").glob("*"):
+                candidates.append(extracted / "videos" / filename)
 
         def matches(entry):
             return Path(entry["source"]).name == filename
@@ -340,6 +345,7 @@ def _media_entries(run, doc, override):
             for hub in (hf_root, hf_root / "hub"):
                 for snapshot in (hub / "datasets--bigai-nlco--OmniMMI/snapshots").glob("*"):
                     candidates.append(snapshot / "videos" / Path(video).name)
+            candidates.append(hf_root / "omnimmi/videos" / Path(video).name)
             for domain in ("WEB", "EGO", "TV", "VAD"):
                 candidates.append(hf_root / "proactive_video_qa/videos" / domain / Path(video).name)
             candidates.append(hf_root / "streamarena/videos" / video / f"{video}.mp4")
@@ -350,17 +356,62 @@ def _media_entries(run, doc, override):
     found = []
     for source in dict.fromkeys(candidates):
         source = os.path.abspath(source)
-        video_key = hashlib.sha1(source.encode()).hexdigest()[:16]
-        path = Path(root).expanduser() / fingerprint / f"{video_key}.safetensors"
-        if path.is_file():
-            found.append({"path": str(path.resolve()), "source": source})
+        if Path(source).is_file():
+            found.append({"source": source})
     if not found:
-        found = [entry for entry in _cache_index(root, run.get("codec", {})) if matches(entry)]
+        found = [entry for entry in _cache_index(root, run.get("codec", {})) if matches(entry)] if root else []
+    found = list({entry["source"]: entry for entry in found}.values())
     if task == "ovo_forward":
         found.sort(key=lambda entry: int(Path(entry["source"]).stem.rsplit("_", 1)[1]))
     else:
         found.sort(key=lambda entry: entry["source"])
-    return found
+    media = []
+    for entry in found:
+        source = entry["source"]
+        sampling = _sampling(run, doc, source) if Path(source).is_file() else {"start": 0.0, "end": None}
+        video_key = hashlib.sha1(os.path.abspath(source).encode()).hexdigest()[:16]
+        directory = Path(root).expanduser() / fingerprint if root else None
+        target = None
+        if directory and "num_frames" not in sampling:
+            key = video_key
+            if sampling["start"] != 0.0 or sampling["end"] is not None:
+                bounds = json.dumps([float(sampling["start"]), sampling["end"]])
+                key += "_" + hashlib.sha256(bounds.encode()).hexdigest()[:16]
+            interval = directory / f"{key}.safetensors"
+            whole = directory / f"{video_key}.safetensors"
+            target = interval if interval.is_file() else whole if whole.is_file() else None
+        media.append({
+            "source": source, "path": str(target.resolve()) if target else None,
+            "source_available": Path(source).is_file(), "sampling": sampling,
+            "cache_sampling": sampling if target and target == interval else {"start": 0.0, "end": None},
+            "codec": run["codec"],
+        })
+    return media
+
+
+def _sampling(run, doc, source):
+    import av
+
+    task = run.get("task", "")
+    stop = None
+    if task.startswith("ovo_"):
+        with av.open(source) as container:
+            stop = float(container.duration or 0) / av.time_base
+    elif doc.get("time_stamp") and task in ("real_time_visual_understanding", "sequential_question_answering", "contextual_understanding", "omni_source_understanding"):
+        stop = sum(float(part) * 60**index for index, part in enumerate(reversed(str(doc["time_stamp"]).split(":"))))
+    start = 0.0
+    end = stop
+    if end is not None:
+        with av.open(source) as container:
+            stream = container.streams.video[0]
+            duration = float(stream.duration * stream.time_base) if stream.duration is not None else float(container.duration or 0) / av.time_base
+        stop = min(stop, duration)
+        end = None if stop == duration else stop
+    recent = run.get("recent_video") or {}
+    if recent.get("enabled") and stop is not None and task != "sequential_question_answering":
+        return {"start": max(start, stop - float(recent.get("seconds", 1))), "end": stop,
+                "num_frames": int(recent.get("frames", 4)), "sample_fps": recent.get("fps")}
+    return {"start": start, "end": end}
 
 
 def sample_detail(body):
@@ -411,13 +462,115 @@ def cache_metadata(path):
     }
 
 
-def cache_preview(path, second, side=384):
+def _prepare_preview(body):
+    import numpy as np
+    from safetensors import safe_open
+
+    entry = body["media"]
+    mode = body.get("mode", "cache")
+    if mode not in ("cache", "online"):
+        raise ValueError("preview mode must be cache or online")
+    path = entry.get("path") if mode == "cache" else None
+    if mode == "cache" and (not path or not Path(path).is_file()):
+        raise FileNotFoundError("No codec cache for this clip; select online generation.")
+    merge = entry["codec"].get("mode") == "merge"
+    regions_path = None
+    if path:
+        with safe_open(path, framework="np") as handle:
+            if "merge_regions" in set(handle.keys()):
+                regions_path = path
+    if not path or (merge and regions_path is None):
+        source = Path(entry["source"])
+        if not source.is_file():
+            raise FileNotFoundError(f"Source video unavailable: {source}")
+        stat = source.stat()
+        sampling = entry["sampling"]
+        if path:
+            with safe_open(path, framework="np") as cached:
+                saved = cached.metadata() or {}
+            sampling = entry.get("cache_sampling", sampling)
+            if "video_start" in saved:
+                sampling = {"start": float(saved["video_start"]), "end": None if saved.get("video_end", "None") == "None" else float(saved["video_end"])}
+        key = hashlib.sha256(json.dumps([2, str(source), stat.st_mtime_ns, stat.st_size,
+            entry["codec"], sampling], sort_keys=True).encode()).hexdigest()
+        with _GENERATE_LOCK:
+            generated = _GENERATED.get(key)
+            if generated is None:
+                generated = str(Path(_GENERATED_DIRECTORY.name) / f"{key}.safetensors")
+                request = {**entry, "sampling": sampling, "output": generated}
+                python = Path(__file__).resolve().parents[1] / ".venv-eval/bin/python"
+                process = subprocess.run(
+                    [str(python), str(Path(__file__).with_name("eval_preview.py"))],
+                    input=json.dumps(request), capture_output=True, text=True, check=False,
+                )
+                if process.returncode:
+                    raise RuntimeError((process.stderr or process.stdout)[-4000:])
+                _GENERATED[key] = generated
+        if path:
+            with safe_open(path, framework="np") as cached, safe_open(generated, framework="np") as fresh:
+                aligned = (
+                    cached.get_tensor("frame_pts").shape == fresh.get_tensor("frame_pts").shape
+                    and np.allclose(cached.get_tensor("frame_pts"), fresh.get_tensor("frame_pts"), atol=1e-4, rtol=0)
+                    and np.array_equal(cached.get_tensor("patch_positions"), fresh.get_tensor("patch_positions"))
+                    and np.array_equal(cached.get_tensor("frame_patch_counts"), fresh.get_tensor("frame_patch_counts"))
+                )
+            if not aligned:
+                raise ValueError("Cached tiles do not match regions generated with this run's configuration. Use online generation to preview the configured sampling.")
+        else:
+            path = generated
+        regions_path = generated if merge else None
+    return {**cache_metadata(path), "path": path, "regions_path": regions_path,
+            "source": entry["source"], "mode": mode, "codec_mode": entry["codec"].get("mode", "select")}
+
+
+def prepare_preview(body):
+    try:
+        return _prepare_preview(body)
+    except (OSError, ValueError, RuntimeError) as error:
+        entry = body["media"]
+        path = entry.get("path")
+        if body.get("mode", "cache") != "cache" or not path or not Path(path).is_file():
+            raise
+        return {**cache_metadata(path), "path": path, "regions_path": None,
+                "source": entry["source"], "mode": "cache",
+                "codec_mode": entry["codec"].get("mode", "select"),
+                "regions_error": str(error)}
+
+
+def _original_frames(source, timestamps, sizes):
+    import av
+    from PIL import Image
+
+    images = []
+    with av.open(source) as container:
+        stream = container.streams.video[0]
+        rate = float(stream.average_rate)
+        origin = stream.start_time or 0
+        for timestamp, size in zip(timestamps, sizes):
+            target = round(float(timestamp) * rate)
+            container.seek(max(0, int(float(timestamp) / stream.time_base) + origin), stream=stream, backward=True)
+            image = None
+            for frame in container.decode(stream):
+                if round(float((frame.pts - origin) * stream.time_base) * rate) >= target:
+                    image = frame.to_image().resize(size, Image.Resampling.BILINEAR)
+                    break
+            if image is None:
+                raise ValueError(f"Source video has no frame at {timestamp:.3f}s")
+            images.append(image)
+    return images
+
+
+def cache_preview(path, second, side=384, *, variant="codec", regions_path=None, source=None):
     import numpy as np
     from PIL import Image
     from safetensors import safe_open
 
     stat = Path(path).stat()
-    key = (path, stat.st_mtime_ns, stat.st_size, second, side)
+    if variant not in ("codec", "upsample", "original"):
+        raise ValueError("unknown frame view")
+    source_stat = Path(source).stat() if source and variant == "original" else None
+    key = (path, stat.st_mtime_ns, stat.st_size, second, side, variant, regions_path,
+           source, source_stat.st_mtime_ns if source_stat else None)
     with _LOCK:
         cached = _PREVIEWS.get(key)
     if cached is not None:
@@ -428,23 +581,51 @@ def cache_preview(path, second, side=384):
         counts = handle.get_tensor("frame_patch_counts")
         grids = handle.get_tensor("source_grid_hw")
         offsets = np.concatenate(([0], np.cumsum(counts)))
-        for index in np.flatnonzero((pts >= second) & (pts < second + 1)):
+        selected = np.flatnonzero((pts >= second) & (pts < second + 1))
+        regions = None
+        if regions_path and variant == "upsample":
+            with safe_open(regions_path, framework="np") as region_file:
+                regions = region_file.get_tensor("merge_regions")
+        if variant == "upsample" and regions is None:
+            raise ValueError("Merge regions are required to upsample pooled tiles")
+        if variant == "original":
+            source = source or (handle.metadata() or {}).get("source_path")
+            if not source or not Path(source).is_file():
+                raise FileNotFoundError(f"Source video unavailable: {source}")
+            patch_size = handle.get_slice("patches").get_shape()[-1]
+            sizes = [(int(grids[index][1]) * patch_size, int(grids[index][0]) * patch_size) for index in selected]
+            images = _original_frames(source, pts[selected], sizes)
+        for index in selected if variant != "original" else []:
             start, end = int(offsets[index]), int(offsets[index + 1])
             patches = handle.get_slice("patches")[start:end]
             positions = handle.get_slice("patch_positions")[start:end]
             patch_size = handle.get_slice("patches").get_shape()[-1]
             h, w = (int(n) for n in grids[index])
             canvas = np.full((h * patch_size, w * patch_size, 3), 20, dtype=np.uint8)
-            for patch, (_, row, col) in zip(patches, positions):
-                if patch.ndim == 4:
-                    patch = patch[0]
-                y, x = int(row) * patch_size, int(col) * patch_size
-                canvas[y:y + patch_size, x:x + patch_size] = patch.transpose(1, 2, 0).clip(0, 255).astype(np.uint8)
+            if variant == "upsample" and regions is not None:
+                patch_map = {(int(row), int(col)): patch for patch, (_, row, col) in zip(patches, positions)}
+                for _, row, col, y, x, height, width in regions[regions[:, 0] == index]:
+                    tile = np.zeros((patch_size * 2, patch_size * 2, 3), dtype=np.uint8)
+                    for dh in range(2):
+                        for dw in range(2):
+                            patch = patch_map[(int(row) + dh, int(col) + dw)]
+                            if patch.ndim == 4:
+                                patch = patch[0]
+                            tile[dh*patch_size:(dh+1)*patch_size, dw*patch_size:(dw+1)*patch_size] = patch.transpose(1, 2, 0)
+                    restored = Image.fromarray(tile).resize((int(width), int(height)), Image.Resampling.BILINEAR)
+                    canvas[int(y):int(y+height), int(x):int(x+width)] = np.asarray(restored)
+            else:
+                for patch, (_, row, col) in zip(patches, positions):
+                    if patch.ndim == 4:
+                        patch = patch[0]
+                    y, x = int(row) * patch_size, int(col) * patch_size
+                    canvas[y:y + patch_size, x:x + patch_size] = patch.transpose(1, 2, 0).clip(0, 255).astype(np.uint8)
             image = Image.fromarray(canvas)
-            image.thumbnail((side, side))
             images.append(image)
     if not images:
         raise ValueError(f"no cached frames in second {second}")
+    for image in images:
+        image.thumbnail((side, side))
     width = max(image.width for image in images)
     height = max(image.height for image in images)
     sprite = Image.new("RGB", (width, height * len(images)), (20, 20, 20))

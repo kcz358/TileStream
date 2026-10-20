@@ -33,6 +33,7 @@ import torch
 from aero_realtime.eval.models.codec_utils import (
     SAMPLE_RATE,
     CodecVideo,
+    codec_video_bounds,
     load_cached_audio,
     load_cached_codec_video,
     load_video_audio,
@@ -312,34 +313,35 @@ class AeroStreamModel:
         video_path: str,
         *,
         max_duration: float | None = None,
+        video_start: float = 0.0,
         video_end: float | None = None,
+        recent_video: bool = True,
     ) -> CodecVideo:
-        if self.recent_video_enabled and video_end is not None:
-            if not math.isfinite(video_end) or video_end <= 0:
-                raise ValueError("video_end must be finite and positive")
-            end = min(video_end, self.video_duration(video_path))
-            if max_duration is not None:
-                if not math.isfinite(max_duration) or max_duration <= 0:
-                    raise ValueError("max_duration must be finite and positive")
-                end = min(end, max_duration)
+        start, end = codec_video_bounds(
+            video_path, start=video_start, end=video_end, max_duration=max_duration,
+        )
+        if recent_video and self.recent_video_enabled and video_end is not None:
+            stop = end if end is not None else self.video_duration(video_path)
             return preprocess_codec_video(
                 video_path,
                 codec_config=self.codec_config,
-                start=max(0.0, end - self.recent_video_seconds),
-                end=end,
+                start=max(start, stop - self.recent_video_seconds),
+                end=stop,
                 num_frames=self.recent_video_frames,
                 sample_fps=self.recent_video_fps,
             )
-        if self.codec_cache_root and max_duration is None:
+        if self.codec_cache_root:
             cached = load_cached_codec_video(
                 video_path,
                 codec_config=self.codec_config,
                 cache_root=self.codec_cache_root,
+                start=start,
+                end=end,
             )
             if cached is not None:
                 return cached
         return preprocess_codec_video(
-            video_path, codec_config=self.codec_config, max_duration=max_duration
+            video_path, codec_config=self.codec_config, start=start, end=end,
         )
 
     def load_audio(self, video_path: str) -> np.ndarray | None:

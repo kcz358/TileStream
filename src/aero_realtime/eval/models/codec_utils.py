@@ -70,6 +70,36 @@ def _video_duration(path: str) -> float:
         return float(container.duration or 0) / av.time_base
 
 
+def codec_video_bounds(
+    path: str,
+    *,
+    start: float = 0.0,
+    end: float | None = None,
+    max_duration: float | None = None,
+) -> tuple[float, float | None]:
+    if not math.isfinite(start) or start < 0:
+        raise ValueError("video_start must be finite and nonnegative")
+    for value in (end, max_duration):
+        if value is not None and (not math.isfinite(value) or value <= 0):
+            raise ValueError("video_end and max_duration must be finite and positive")
+    start = float(start)
+    if start == 0.0 and end is None and max_duration is None:
+        return start, None
+    with av.open(path) as container:
+        stream = container.streams.video[0]
+        duration = (
+            float(stream.duration * stream.time_base)
+            if stream.duration is not None
+            else float(container.duration or 0) / av.time_base
+        )
+    if not math.isfinite(duration) or duration <= 0:
+        raise ValueError("video duration must be finite and positive")
+    stop = min(float(value) for value in (duration, end, max_duration) if value is not None)
+    if stop <= start:
+        raise ValueError("video bounds select an empty clip")
+    return start, None if stop == duration else stop
+
+
 @lru_cache(maxsize=1)
 def _configure_merge_reader() -> None:
     from codec_video_prep import cv_reader_fast
@@ -173,22 +203,31 @@ def video_cache_key(path: str) -> str:
     return hashlib.sha1(os.path.abspath(path).encode("utf-8")).hexdigest()[:16]
 
 
-def codec_cache_file(cache_root: str, codec_config: dict[str, Any], path: str) -> str:
-    """Cache path ``<root>/<codec sha>/<video key>.safetensors``."""
+def codec_cache_file(
+    cache_root: str, codec_config: dict[str, Any], path: str,
+    *, start: float = 0.0, end: float | None = None,
+) -> str:
+    """Keep the codec fingerprint; distinguish sampled intervals in the filename."""
+    key = video_cache_key(path)
+    if start != 0.0 or end is not None:
+        bounds = json.dumps([float(start), float(end) if end is not None else None])
+        key += "_" + hashlib.sha256(bounds.encode("utf-8")).hexdigest()[:16]
     return os.path.join(
         os.path.expanduser(cache_root),
         codec_fingerprint(codec_config),
-        f"{video_cache_key(path)}.safetensors",
+        f"{key}.safetensors",
     )
 
 
 def save_codec_cache(
     path: str,
     video: CodecVideo,
-    audio: np.ndarray,
+    audio: np.ndarray | None,
     *,
     codec_config: dict[str, Any],
     cache_root: str,
+    start: float = 0.0,
+    end: float | None = None,
 ) -> str:
     """Persist one video's sparse codec tensors plus its audio waveform.
 
@@ -198,7 +237,7 @@ def save_codec_cache(
     """
     from safetensors.torch import save_file
 
-    target = codec_cache_file(cache_root, codec_config, path)
+    target = codec_cache_file(cache_root, codec_config, path, start=start, end=end)
     os.makedirs(os.path.dirname(target), exist_ok=True)
     tensors = {
         "patches": video.patches[:, 0].to(torch.uint8).contiguous(),
@@ -206,19 +245,46 @@ def save_codec_cache(
         "frame_pts": torch.tensor(video.frame_pts, dtype=torch.float32),
         "frame_patch_counts": torch.tensor(video.frame_patch_counts, dtype=torch.int64),
         "source_grid_hw": torch.tensor(video.source_grid_hw, dtype=torch.int32),
-        "audio_waveform": torch.from_numpy(np.asarray(audio, dtype=np.float32)).contiguous(),
     }
+    if audio is not None:
+        tensors["audio_waveform"] = torch.from_numpy(np.asarray(audio, dtype=np.float32)).contiguous()
     tmp = target + ".tmp"
-    save_file(tensors, tmp, metadata={"codec_fingerprint": codec_fingerprint(codec_config), "source_path": os.path.abspath(path)})
+    save_file(tensors, tmp, metadata={
+        "codec_fingerprint": codec_fingerprint(codec_config),
+        "source_path": os.path.abspath(path),
+        "video_start": str(start), "video_end": str(end),
+    })
     os.replace(tmp, target)
     return target
 
 
+def codec_audio_cache_file(cache_root: str, codec_config: dict[str, Any], path: str) -> str:
+    target = codec_cache_file(cache_root, codec_config, path)
+    return target.removesuffix(".safetensors") + "_audio.safetensors"
+
+
+def save_audio_cache(
+    path: str, audio: np.ndarray, *, codec_config: dict[str, Any], cache_root: str,
+) -> str:
+    from safetensors.torch import save_file
+
+    target = codec_audio_cache_file(cache_root, codec_config, path)
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    save_file(
+        {"audio_waveform": torch.from_numpy(np.asarray(audio, dtype=np.float32)).contiguous()},
+        target + ".tmp",
+        metadata={"codec_fingerprint": codec_fingerprint(codec_config), "source_path": os.path.abspath(path)},
+    )
+    os.replace(target + ".tmp", target)
+    return target
+
+
 def load_cached_codec_video(
-    path: str, *, codec_config: dict[str, Any], cache_root: str
+    path: str, *, codec_config: dict[str, Any], cache_root: str,
+    start: float = 0.0, end: float | None = None,
 ) -> CodecVideo | None:
     """Load a cached :class:`CodecVideo`, or ``None`` on a cache miss."""
-    target = codec_cache_file(cache_root, codec_config, path)
+    target = codec_cache_file(cache_root, codec_config, path, start=start, end=end)
     if not os.path.exists(target):
         return None
     return _read_codec_cache(target)
@@ -228,7 +294,9 @@ def load_cached_audio(
     path: str, *, codec_config: dict[str, Any], cache_root: str
 ) -> np.ndarray | None:
     """Load only the cached waveform, or ``None`` on a cache miss."""
-    target = codec_cache_file(cache_root, codec_config, path)
+    target = codec_audio_cache_file(cache_root, codec_config, path)
+    if not os.path.exists(target):
+        target = codec_cache_file(cache_root, codec_config, path)
     if not os.path.exists(target):
         return None
     from safetensors import safe_open
@@ -674,12 +742,15 @@ __all__ = [
     "SAMPLE_RATE",
     "CodecVideo",
     "codec_args",
+    "codec_audio_cache_file",
     "codec_cache_file",
     "codec_fingerprint",
+    "codec_video_bounds",
     "load_cached_audio",
     "load_cached_codec_video",
     "load_video_audio",
     "preprocess_codec_video",
     "save_codec_cache",
+    "save_audio_cache",
     "video_cache_key",
 ]

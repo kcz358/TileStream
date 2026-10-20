@@ -19,13 +19,13 @@ from __future__ import annotations
 
 import base64
 import json
+import mimetypes
 import os
 import subprocess
 import sys
 import tempfile
 import threading
 import traceback
-
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlparse
@@ -616,6 +616,46 @@ class _Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def _send_video(self, path: str) -> None:
+        size = os.path.getsize(path)
+        start, end = 0, size - 1
+        requested = self.headers.get("Range")
+        if requested:
+            import re
+
+            match = re.fullmatch(r"bytes=(\d*)-(\d*)", requested)
+            if match and any(match.groups()):
+                left, right = match.groups()
+                start = int(left) if left else max(0, size - int(right))
+                end = min(size - 1, int(right)) if left and right else size - 1
+            else:
+                start = size
+            if start > end or start >= size:
+                self.send_response(416)
+                self.send_header("Content-Range", f"bytes */{size}")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+        self.send_response(206 if requested else 200)
+        self.send_header("Content-Type", mimetypes.guess_type(path)[0] or "application/octet-stream")
+        self.send_header("Accept-Ranges", "bytes")
+        self.send_header("Content-Length", str(end - start + 1))
+        if requested:
+            self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+        self.end_headers()
+        with open(path, "rb") as handle:
+            handle.seek(start)
+            remaining = end - start + 1
+            try:
+                while remaining:
+                    data = handle.read(min(1024 * 1024, remaining))
+                    if not data:
+                        break
+                    self.wfile.write(data)
+                    remaining -= len(data)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
     def do_GET(self) -> None:  # noqa: N802
         parsed = urlparse(self.path)
         query = {k: v[0] for k, v in parse_qs(parsed.query).items()}
@@ -637,8 +677,15 @@ class _Handler(BaseHTTPRequestHandler):
                 if parsed.path == "/api/eval/cache":
                     self._send_json(eval_results.cache_metadata(query["path"]))
                     return
+                if parsed.path == "/api/eval/video":
+                    self._send_video(query["path"])
+                    return
                 if parsed.path == "/api/eval/preview":
-                    self._send_jpeg(eval_results.cache_preview(query["path"], int(query["second"])), cache=True)
+                    self._send_jpeg(eval_results.cache_preview(
+                        query["path"], int(query["second"]),
+                        variant=query.get("variant", "codec"),
+                        regions_path=query.get("regions_path"), source=query.get("source"),
+                    ), cache=True)
                     return
             if parsed.path == "/api/rows":
                 self._send_json(_row_ids(query["parquet"]))
@@ -691,10 +738,12 @@ class _Handler(BaseHTTPRequestHandler):
             if parsed.path == "/api/frames":
                 self._send_json(_build_frames_response(body))
                 return
-            if parsed.path in ("/api/eval/compare", "/api/eval/sample"):
+            if parsed.path in ("/api/eval/compare", "/api/eval/sample", "/api/eval/prepare"):
                 from visualization import eval_results
 
-                function = eval_results.comparison if parsed.path.endswith("compare") else eval_results.sample_detail
+                function = {"/api/eval/compare": eval_results.comparison,
+                            "/api/eval/sample": eval_results.sample_detail,
+                            "/api/eval/prepare": eval_results.prepare_preview}[parsed.path]
                 self._send_json(function(body))
                 return
             self._send_json({"error": f"unknown path {parsed.path}"}, 404)

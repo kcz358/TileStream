@@ -51,6 +51,8 @@
   .preview { margin-top: 12px; border-top: 1px solid #333a45; padding-top: 10px; }
   .preview .controls { margin: 6px 0; }
   .preview canvas { display: block; width: 100%; max-width: 384px; height: auto; background: #14161a; border-radius: 6px; }
+  .frame-views { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px; }
+  .preview video { display: block; width: 100%; max-height: 70vh; margin-top: 10px; }
   .preview input[type=range] { width: 100%; }
   .number { width: 80px; }
   .events { max-height: 300px; overflow: auto; }
@@ -69,14 +71,15 @@
     <input id="cacheRoot" class="wide" type="text" placeholder="Use each run's saved cache root">
     <span id="status" class="muted"></span>
   </div>
-  <div class="muted">Previews use existing codec caches matched to each run's saved codec configuration.</div>
+  <div class="muted">Preview cached frames or generate them online using the selected run's configuration.</div>
 </header>
 <main>
   <section>
-    <h2>Compare models</h2>
+    <h2>Compare runs</h2>
     <div class="controls">
       <label for="model">1. Model</label>
       <select id="model" disabled><option>Load results to select a model</option></select>
+      <span class="muted">Select the same model again to compare different runs.</span>
     </div>
     <div id="selectedModels"></div>
     <div class="controls">
@@ -114,6 +117,7 @@ const pretty = value => typeof value === 'string' ? value : JSON.stringify(value
 let RUNS = [], ROWS = [], ACTIVE_KEY = null, CONTEXT = null, VERSION = 0;
 let MODELS = [], SELECTED_MODELS = [];
 const SELECTED_RUNS = new Map();
+let NEXT_COLUMN = 0;
 let TIMERS = new Set();
 async function api(path, body) {
   const response = await fetch(path, body ? {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)} : {});
@@ -122,7 +126,11 @@ async function api(path, body) {
   return data;
 }
 function status(text, error = false) { $('status').textContent = text; $('status').className = error ? 'err' : 'muted'; }
-function stopPlayback() { for (const timer of TIMERS) clearInterval(timer); TIMERS.clear(); }
+function stopPlayback() {
+  for (const timer of TIMERS) clearInterval(timer);
+  TIMERS.clear();
+  for (const video of document.querySelectorAll('.preview video')) video.pause();
+}
 function modelName(model) {
   return model.replace(/\/+$/, '').split('/').pop();
 }
@@ -142,7 +150,6 @@ function addCodecConfig(parent, run) {
   details.append(node('summary', 'Saved codec configuration'), node('pre', run.codec_yaml));
   if (run.recent_video?.enabled) {
     details.append(node('div', `Recent video: ${run.recent_video.seconds ?? 1}s · up to ${run.recent_video.frames ?? 4} frames · FPS: ${run.recent_video.fps ?? 'auto'}`, 'muted'));
-    details.appendChild(node('div', 'The preview shows the full cached video; recent-video sampling is applied during evaluation.', 'muted'));
   }
   if (run.cache_root) details.append(node('div', 'Codec cache root', 'muted'), node('pre', run.cache_root));
   if (run.codec_fingerprint) details.append(node('div', 'Codec fingerprint', 'muted'), node('pre', run.codec_fingerprint));
@@ -153,28 +160,32 @@ function clearComparison() {
   $('browser').hidden = true; $('metricsSection').hidden = true;
   $('columns').replaceChildren(); ROWS = []; ACTIVE_KEY = null; CONTEXT = null;
 }
-function selection() { return SELECTED_MODELS.map(model => SELECTED_RUNS.get(model)).filter(Boolean); }
+function selection() { return SELECTED_MODELS.map(column => SELECTED_RUNS.get(column.id)).filter(Boolean); }
+function runLabel(run) {
+  const recent = run.recent_video?.enabled ? ` · recent ${run.recent_video.seconds}s / ${run.recent_video.fps ?? 'auto'} fps / ${run.recent_video.frames} frames` : '';
+  return `${run.date.replace('_', ' · ')} · ${codecSummary(run.codec)}${recent} · ${run.id}`;
+}
 function renderModels() {
-  const remaining = MODELS.filter(model => !SELECTED_MODELS.includes(model));
-  const placeholder = node('option', remaining.length ? (SELECTED_MODELS.length ? 'Select another model…' : 'Select a model…') : 'All models selected');
+  const placeholder = node('option', SELECTED_MODELS.length ? 'Add a comparison column…' : 'Select a model…');
   placeholder.value = '';
-  $('model').replaceChildren(placeholder, ...remaining.map(model => {
+  $('model').replaceChildren(placeholder, ...MODELS.map(model => {
     const option = node('option', modelName(model)); option.value = model; option.title = model; return option;
   }));
-  $('model').disabled = !remaining.length;
-  $('selectedModels').replaceChildren(...SELECTED_MODELS.map(model => {
+  $('model').disabled = !MODELS.length;
+  $('selectedModels').replaceChildren(...SELECTED_MODELS.map((column, index) => {
+    const model = column.model;
     const chip = node('div', undefined, 'model-chip'); chip.title = model;
     const remove = node('button', '×'); remove.setAttribute('aria-label', `Remove ${modelName(model)}`);
     remove.onclick = () => {
-      SELECTED_MODELS = SELECTED_MODELS.filter(value => value !== model);
-      SELECTED_RUNS.delete(model); clearComparison(); renderModels(); updateTasks();
+      SELECTED_MODELS = SELECTED_MODELS.filter(value => value.id !== column.id);
+      SELECTED_RUNS.delete(column.id); clearComparison(); renderModels(); updateTasks();
     };
-    chip.append(node('span', modelName(model)), remove); return chip;
+    chip.append(node('span', `${index + 1}. ${modelName(model)}`), remove); return chip;
   }));
 }
 function updateTasks() {
   const previous = $('task').value;
-  const available = SELECTED_MODELS.map(model => new Set(RUNS.filter(run => run.model === model).flatMap(run => run.tasks)));
+  const available = SELECTED_MODELS.map(column => new Set(RUNS.filter(run => run.model === column.model).flatMap(run => run.tasks)));
   const tasks = available.length ? [...available[0]].filter(task => available.every(set => set.has(task))).sort() : [];
   const placeholder = node('option', !SELECTED_MODELS.length ? 'Select a model first' : tasks.length ? 'Select a task…' : 'No common tasks for these models');
   placeholder.value = '';
@@ -186,19 +197,23 @@ function updateTasks() {
 function updateRunChoices() {
   $('runChoices').replaceChildren();
   const task = $('task').value;
-  for (const model of SELECTED_MODELS) {
+  for (const [index, column] of SELECTED_MODELS.entries()) {
+    const model = column.model;
     const runs = RUNS.filter(run => run.model === model && run.tasks.includes(task)).sort((a, b) => b.date.localeCompare(a.date) || b.id.localeCompare(a.id));
-    if (!runs.length) { SELECTED_RUNS.delete(model); continue; }
-    if (!runs.some(run => run.id === SELECTED_RUNS.get(model))) SELECTED_RUNS.set(model, runs[0].id);
+    if (!runs.length) { SELECTED_RUNS.delete(column.id); continue; }
+    if (!runs.some(run => run.id === SELECTED_RUNS.get(column.id))) {
+      const unused = runs.find(run => !selection().includes(run.id));
+      SELECTED_RUNS.set(column.id, (unused || runs[0]).id);
+    }
     const row = node('div', undefined, 'controls');
-    const select = node('select'); select.setAttribute('aria-label', `Run for ${modelName(model)}`);
+    const select = node('select'); select.setAttribute('aria-label', `Run for column ${index + 1}: ${modelName(model)}`);
     select.replaceChildren(...runs.map(run => {
-      const option = node('option', `${run.date.replace('_', ' · ')} · ${codecSummary(run.codec)}${run.id.endsWith('_judged') ? ' · judged' : ''}`);
+      const option = node('option', runLabel(run));
       option.value = run.id; option.title = run.id; return option;
     }));
-    select.value = SELECTED_RUNS.get(model);
-    select.onchange = () => { SELECTED_RUNS.set(model, select.value); clearComparison(); };
-    row.append(node('span', `${modelName(model)} · Run`, 'muted'), select); $('runChoices').appendChild(row);
+    select.value = SELECTED_RUNS.get(column.id);
+    select.onchange = () => { SELECTED_RUNS.set(column.id, select.value); clearComparison(); };
+    row.append(node('span', `${index + 1}. ${modelName(model)} · Run`, 'muted'), select); $('runChoices').appendChild(row);
   }
   $('compare').disabled = !task || selection().length !== SELECTED_MODELS.length || !SELECTED_MODELS.length;
 }
@@ -213,7 +228,7 @@ async function loadRuns() {
     $('resultsRoot').value = data.root;
     RUNS = data.runs;
     MODELS = [...new Set(RUNS.map(run => run.model))].sort();
-    SELECTED_MODELS = SELECTED_MODELS.filter(model => MODELS.includes(model));
+    SELECTED_MODELS = SELECTED_MODELS.filter(column => MODELS.includes(column.model));
     SELECTED_RUNS.clear(); renderModels();
     if (!RUNS.length) $('model').firstChild.textContent = 'No saved evaluation runs found';
     updateTasks();
@@ -230,7 +245,7 @@ function renderMetrics(runs, task) {
   for (const metric of metrics) head.appendChild(node('th', metric));
   table.appendChild(head);
   for (const run of runs) {
-    const row = node('tr'), label = node('td', `${modelName(run.model)}\n${run.date}`); label.title = run.model; row.appendChild(label);
+    const row = node('tr'), label = node('td', `${modelName(run.model)}\n${run.id}`); label.title = run.model; row.appendChild(label);
     for (const metric of metrics) row.appendChild(node('td', pretty((run.metrics[task] || {})[metric] ?? '—')));
     if (!metrics.length) row.appendChild(node('td', 'No aggregate metric saved for this task'));
     table.appendChild(row);
@@ -328,7 +343,7 @@ async function selectSample(key) {
     }
     for (const column of data.columns) {
       const panel = node('div', undefined, 'column'), title = node('h2', modelName(column.model)); title.title = column.model;
-      panel.append(title,node('div',column.date,'muted'));
+      panel.append(title,node('div',column.id,'muted'));
       addCodecConfig(panel,column);
       $('columns').appendChild(panel);
       if (!column.sample) { panel.appendChild(node('pre','Sample missing from this run.','muted')); continue; }
@@ -342,76 +357,144 @@ async function selectSample(key) {
         addEvents(panel,payload);
       }
       const details = node('details'); details.append(node('summary','Saved scores / result record'),node('pre',pretty(payload))); panel.appendChild(details);
-      if (!column.media.length) panel.appendChild(node('div','No matching eval codec cache found. Set the cache root above if it moved.','muted'));
+      if (!column.media.length) panel.appendChild(node('div','No source video found. Check the media and cache locations.','muted'));
     }
     status('Sample loaded');
   } catch (error) { if (version === VERSION) status(error.message,true); }
 }
 function setupPreview(parent, media, version, doc, codec) {
   const box = node('div',undefined,'preview'); box.appendChild(node('h2','Eval codec frames'));
-  const clipSelect = node('select'); clipSelect.setAttribute('aria-label','Cached video');
+  const clipSelect = node('select'); clipSelect.setAttribute('aria-label','Video clip');
   media.forEach((entry,i)=>{const opt=node('option',entry.source);opt.value=String(i);clipSelect.appendChild(opt);});
   clipSelect.style.maxWidth='100%'; box.appendChild(clipSelect);
   const merge = codec.mode === 'merge', blockSize = codec.block_size ?? 2;
-  box.appendChild(node('div',merge ? 'Cached merged tiles at their source anchors; areas outside the anchors are dark.' : 'Selected patches from the codec cache; dropped patches are dark.','muted'));
+  const sourceControls=node('div',undefined,'controls'),modeSelect=node('select'),generate=node('button','Load frames');
+  for(const [value,label] of [['cache','Read codec cache'],['online','Generate online from run config'],['video','Play original video']]){
+    const option=node('option',label);option.value=value;modeSelect.appendChild(option);
+  }
+  modeSelect.setAttribute('aria-label','Frame source');sourceControls.append(modeSelect,generate);box.appendChild(sourceControls);
+  box.appendChild(node('div',merge ? 'Codec tiles at source anchors · pooled tiles upsampled to their regions · original RGB at the same timestamps.' : 'Codec patches and original RGB at the same timestamps.','muted'));
   const cacheStats = node('div', '', 'muted'); box.appendChild(cacheStats);
   const controls=node('div',undefined,'controls'),prev=node('button','← Second'),next=node('button','Second →'),select=node('select'),jump=node('input'),go=node('button','Go');
   select.setAttribute('aria-label','Preview second'); jump.type='number';jump.min='0';jump.step='1';jump.className='number';jump.setAttribute('aria-label','Jump to second');
   controls.append(prev,select,next,jump,go);box.appendChild(controls);
-  const info=node('div','','muted'),canvas=node('canvas'),scrub=node('input'),play=node('button','▶ Play second');scrub.type='range';scrub.min='0';scrub.setAttribute('aria-label','Frame in second');
-  box.append(info,canvas,scrub,play);parent.appendChild(box);
-  let metadata,sec=0,frames=[],sprite=null,offset=0,request=0,timer=null,path='';
+  const info=node('div','','muted'),views=node('div',undefined,'frame-views'),scrub=node('input'),play=node('button','▶ Play second');scrub.type='range';scrub.min='0';scrub.setAttribute('aria-label','Frame in second');
+  const variants=merge ? [['codec','Codec tiles'],['upsample','Pooled tiles → upsampled RGB'],['original','Original RGB']] : [['codec','Codec patches'],['original','Original RGB']];
+  const canvases=new Map(),sprites=new Map(),viewStatus=new Map();
+  for(const [variant,label] of variants){
+    const view=node('div'),canvas=node('canvas'),message=node('div','','muted');
+    view.append(node('div',label,'muted'),canvas,message);views.appendChild(view);
+    canvases.set(variant,canvas);viewStatus.set(variant,message);
+  }
+  box.append(info,views,scrub,play);parent.appendChild(box);
+  const video=node('video');video.controls=true;video.preload='metadata';video.hidden=true;box.appendChild(video);
+  let metadata,sec=0,frames=[],offset=0,request=0,timer=null,path='',availableSeconds=[];
   function stop(){if(timer!==null){clearInterval(timer);TIMERS.delete(timer);}timer=null;play.textContent='▶ Play second';}
   function draw(index){
     offset=Math.max(0,Math.min(frames.length-1,index));scrub.value=String(offset);
     if(!frames.length)return;
     const frame=frames[offset], [h,w]=frame.grid_hw;
     info.textContent=`${sec}–${sec+1}s · ${frames.length} frames · frame ${offset+1}/${frames.length} · ${frame.pts.toFixed(3)}s · ${frame.patches}/${h*w} ${merge ? 'anchor' : 'selected'} patches · ${frame.patches/(blockSize*blockSize)} video tokens`;
-    if(!sprite)return;
-    const height=sprite.height/frames.length;canvas.width=sprite.width;canvas.height=height;
-    canvas.getContext('2d').drawImage(sprite,0,offset*height,sprite.width,height,0,0,sprite.width,height);
+    for(const [variant,sprite] of sprites){
+      const canvas=canvases.get(variant),height=sprite.height/frames.length;canvas.width=sprite.width;canvas.height=height;
+      canvas.getContext('2d').drawImage(sprite,0,offset*height,sprite.width,height,0,0,sprite.width,height);
+    }
   }
-  async function showSecond(value){
+  async function showSecond(value, frameOffset=0){
     if(!metadata || version!==VERSION || !Number.isFinite(value))return;
-    stop();sec=Math.max(0,Math.min(metadata.seconds.length-1,Math.floor(value)));select.value=String(sec);jump.value=String(sec);
-    frames=metadata.seconds[sec].frames;sprite=null;const current=++request;
-    prev.disabled=sec===0;next.disabled=sec===metadata.seconds.length-1;scrub.max=String(Math.max(0,frames.length-1));scrub.disabled=frames.length<2;play.disabled=true;
-    canvas.hidden=!frames.length;canvas.getContext('2d').clearRect(0,0,canvas.width,canvas.height);
+    if(!availableSeconds.length)return;
+    stop();
+    const requested=Math.floor(value);
+    sec=availableSeconds.reduce((nearest,second)=>Math.abs(second-requested)<Math.abs(nearest-requested) ? second : nearest,availableSeconds[0]);
+    select.value=String(sec);jump.value=String(sec);
+    frames=metadata.seconds[sec].frames;sprites.clear();const current=++request;
+    prev.disabled=sec===availableSeconds[0];next.disabled=sec===availableSeconds.at(-1);scrub.max=String(Math.max(0,frames.length-1));scrub.disabled=frames.length<2;play.disabled=true;
+    for(const [variant,canvas] of canvases){
+      canvas.hidden=!frames.length || (variant!=='codec'&&!metadata.frames_loaded);
+      canvas.getContext('2d').clearRect(0,0,canvas.width,canvas.height);
+      viewStatus.get(variant).textContent=variant!=='codec'&&!metadata.frames_loaded ? 'Click Load frames to generate.' : '';
+    }
     if(!frames.length){info.textContent=`${sec}–${sec+1}s · no cached frames`;return;}
-    draw(0);info.textContent+=' · loading…';
-    const img=new Image();
-    img.onload=()=>{if(current!==request || version!==VERSION)return;sprite=img;draw(0);play.disabled=frames.length<2;};
-    img.onerror=()=>{if(current===request && version===VERSION)info.textContent+=' · preview failed';};
-    img.src='/api/eval/preview?path='+encodeURIComponent(path)+'&second='+sec;
+    draw(frameOffset);info.textContent+=' · loading…';
+    for(const [variant] of variants){
+      if(variant!=='codec'&&!metadata.frames_loaded)continue;
+      const img=new Image(),message=viewStatus.get(variant);message.textContent='Loading…';
+      if(variant==='upsample' && metadata.regions_error){message.textContent=metadata.regions_error;canvases.get(variant).hidden=true;continue;}
+      img.onload=()=>{if(current!==request || version!==VERSION)return;sprites.set(variant,img);message.textContent='';draw(offset);play.disabled=frames.length<2;};
+      img.onerror=()=>{if(current===request && version===VERSION)message.textContent='Preview unavailable';};
+      const params=new URLSearchParams({path,second:sec,variant,source:metadata.source});
+      if(metadata.regions_path)params.set('regions_path',metadata.regions_path);
+      img.src='/api/eval/preview?'+params;
+    }
   }
-  async function loadClip(){
-    stop();metadata=null;const current=++request;path=media[Number(clipSelect.value)].path;info.textContent='Reading cache timing…';
-    cacheStats.textContent='';prev.disabled=true;next.disabled=true;scrub.disabled=true;play.disabled=true;canvas.hidden=true;
+  function setMetadata(data, initial, frameOffset=0){
+    metadata=data;path=data.path;
+    cacheStats.textContent=`${data.mode==='online' ? 'Online' : 'Cache'} · ${data.num_frames} frames · ${data.num_patches} patches · ${data.num_patches/(blockSize*blockSize)} video tokens · patch size ${data.patch_size}`;
+    const windows=data.seconds.filter(window=>window.frames.length);
+    availableSeconds=windows.map(window=>window.second);
+    select.replaceChildren(...windows.map(window=>{const opt=node('option',`${window.second}–${window.second+1}s · ${window.frames.length} frames`);opt.value=String(window.second);return opt;}));
+    if(!windows.length){info.textContent='Cache contains no video frames.';return;}
+    jump.min=String(availableSeconds[0]);jump.max=String(availableSeconds.at(-1));
+    if(initial===undefined){
+      initial=doc.time_stamp ? String(doc.time_stamp).split(':').reduce((total,part)=>total*60+Number(part),0) : CONTEXT.task.startsWith('ovo_') ? availableSeconds.at(-1) : availableSeconds[0];
+    }
+    showSecond(initial,frameOffset);
+  }
+  async function loadCache(){
+    const entry=media[Number(clipSelect.value)],current=++request;
+    info.textContent='Reading codec cache…';
     try{
-      const data=await api('/api/eval/cache?path='+encodeURIComponent(path));
-      if(current!==request || version!==VERSION)return;metadata=data;
-      cacheStats.textContent=`${data.num_frames} cached frames · ${data.num_patches} patches · ${data.num_patches/(blockSize*blockSize)} video tokens · patch size ${data.patch_size} · ${data.audio_duration.toFixed(2)}s audio`;
-      select.replaceChildren(...data.seconds.map(window=>{const opt=node('option',`${window.second}–${window.second+1}s · ${window.frames.length} frames`);opt.value=String(window.second);return opt;}));
-      jump.max=String(data.seconds.length-1);
-      if(!data.seconds.length){info.textContent='Cache contains no video frames or audio.';return;}
-      let initial=0;
-      if(doc.time_stamp)initial=String(doc.time_stamp).split(':').reduce((total,part)=>total*60+Number(part),0);
-      else if(CONTEXT.task.startsWith('ovo_'))initial=data.seconds.length-1;
-      showSecond(initial);
+      const data=await api('/api/eval/cache?path='+encodeURIComponent(entry.path));
+      if(current!==request || version!==VERSION)return;
+      setMetadata({...data,path:entry.path,source:entry.source,mode:'cache',frames_loaded:false});
     }catch(error){if(current===request && version===VERSION)info.textContent=error.message;}
   }
-  prev.onclick=()=>showSecond(sec-1);next.onclick=()=>showSecond(sec+1);select.onchange=()=>showSecond(Number(select.value));go.onclick=()=>showSecond(parseInt(jump.value,10));
+  async function loadClip(){
+    stop();const current=++request,entry=media[Number(clipSelect.value)],mode=modeSelect.value;
+    const previousSecond=metadata ? sec : undefined,previousOffset=offset;
+    const matches=()=>version===VERSION && media[Number(clipSelect.value)]===entry && modeSelect.value===mode;
+    info.textContent=mode==='online' ? 'Generating with run config…' : 'Generating RGB views from cached codec…';
+    generate.disabled=true;
+    try{
+      const data=await api('/api/eval/prepare',{media:entry,mode});
+      if(current!==request || !matches())return;
+      setMetadata({...data,frames_loaded:true},previousSecond,previousOffset);
+    }catch(error){if(current===request && matches())info.textContent=error.message;}
+    finally{if(matches())generate.disabled=false;}
+  }
+  prev.onclick=()=>showSecond(availableSeconds[availableSeconds.indexOf(sec)-1]);next.onclick=()=>showSecond(availableSeconds[availableSeconds.indexOf(sec)+1]);select.onchange=()=>showSecond(Number(select.value));go.onclick=()=>showSecond(parseInt(jump.value,10));
   jump.onkeydown=e=>{if(e.key==='Enter')go.click();};scrub.oninput=()=>{stop();draw(Number(scrub.value));};
   play.onclick=()=>{if(timer!==null){stop();return;}draw(0);play.textContent='⏸ Pause';timer=setInterval(()=>{if(offset>=frames.length-1){stop();return;}draw(offset+1);},250);TIMERS.add(timer);};
-  clipSelect.onchange=loadClip;loadClip();
+  function resetPreview(){
+    const entry=media[Number(clipSelect.value)];
+    video.pause();video.removeAttribute('src');video.load();
+    const playingVideo=modeSelect.value==='video';
+    video.hidden=!playingVideo;generate.hidden=playingVideo;
+    for(const el of [controls,info,views,scrub,play,cacheStats])el.hidden=playingVideo;
+    stop();metadata=null;availableSeconds=[];++request;generate.disabled=!entry.source_available;
+    info.textContent='Click Load frames to generate using this run’s configuration.';
+    cacheStats.textContent='';select.replaceChildren();prev.disabled=true;next.disabled=true;scrub.disabled=true;play.disabled=true;
+    for(const [variant,canvas] of canvases){canvas.hidden=true;viewStatus.get(variant).textContent='';}
+    if(playingVideo){video.src='/api/eval/video?path='+encodeURIComponent(entry.source);return;}
+    if(modeSelect.value==='cache'&&entry.path)loadCache();
+  }
+  function chooseClip(){
+    const entry=media[Number(clipSelect.value)];
+    modeSelect.options[0].disabled=!entry.path;modeSelect.options[1].disabled=!entry.source_available;
+    modeSelect.options[2].disabled=!entry.source_available;
+    modeSelect.value=entry.path ? 'cache' : 'online';
+    resetPreview();
+  }
+  generate.onclick=loadClip;modeSelect.onchange=resetPreview;
+  clipSelect.onchange=chooseClip;chooseClip();
   return filename => {
     const index = media.findIndex(entry => entry.source.split('/').pop() === filename);
-    if (index < 0) { info.textContent = `No cached clip for ${filename}`; return; }
-    clipSelect.value = String(index); loadClip(); box.scrollIntoView({block:'nearest'});
+    if (index < 0) { info.textContent = `No clip for ${filename}`; return; }
+    clipSelect.value = String(index); chooseClip(); box.scrollIntoView({block:'nearest'});
   };
 }
 $('loadRuns').onclick=loadRuns;$('compare').onclick=compare;
-$('model').onchange=()=>{if(!$('model').value)return;SELECTED_MODELS.push($('model').value);clearComparison();renderModels();updateTasks();};
+$('model').onchange=()=>{if(!$('model').value)return;SELECTED_MODELS.push({id:++NEXT_COLUMN,model:$('model').value});clearComparison();renderModels();updateTasks();};
 $('task').onchange=()=>{clearComparison();updateRunChoices();};
 $('resultsRoot').onkeydown=e=>{if(e.key==='Enter')loadRuns();};
 $('search').oninput=renderList;$('differences').onchange=renderList;

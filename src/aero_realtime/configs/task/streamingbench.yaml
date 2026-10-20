@@ -4,7 +4,6 @@ names:
   - sequential_question_answering
   - contextual_understanding
   - omni_source_understanding
-  - proactive_output
 group: streamingbench
 limit: null
 offset: 0

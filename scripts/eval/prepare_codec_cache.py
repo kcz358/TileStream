@@ -3,8 +3,8 @@
 """Precompute the eval codec cache offline.
 
 Reuses each task's own media resolution (``Task.items`` / ``Task.build``) to
-enumerate the exact videos the evaluation will request, then decodes them once
-and writes per-video safetensors under ``<cache_root>/<sha256(codec)>``. The eval
+enumerate the exact video intervals the evaluation will request, then writes
+safetensors under ``<cache_root>/<sha256(codec)>``. The eval
 runtime reads those directly, so ``AeroStreamModel.preprocess`` no longer decodes
 video on the fly for prefetched units.
 
@@ -30,9 +30,13 @@ import torch
 
 from aero_realtime.eval.models.codec_utils import (
     CodecVideo,
+    codec_audio_cache_file,
     codec_cache_file,
     codec_fingerprint,
+    codec_video_bounds,
     preprocess_codec_video,
+    load_cached_audio,
+    save_audio_cache,
     save_codec_cache,
 )
 
@@ -41,8 +45,19 @@ class _PathCollector:
     """Model stand-in that records the videos a task declares, decoding nothing."""
 
     def __init__(self) -> None:
-        self.paths: list[str] = []
-        self.seen: set[str] = set()
+        self.requests: list[tuple[str, float | None, float | None]] = []
+        self.seen: set[tuple[str, float | None, float | None]] = set()
+
+    def _record(self, path: str, start: float | None = 0.0, end: float | None = None):
+        request = (path, start, end)
+        if request not in self.seen:
+            self.seen.add(request)
+            self.requests.append(request)
+
+    def video_duration(self, video_path: str) -> float:
+        from aero_realtime.eval.models.aero_stream_vllm import AeroStreamModel
+
+        return AeroStreamModel.video_duration(self, video_path)
 
     def _dummy(self) -> CodecVideo:
         return CodecVideo(
@@ -53,16 +68,19 @@ class _PathCollector:
             source_grid_hw=[],
         )
 
-    def preprocess(self, video_path: str, *, max_duration: float | None = None) -> CodecVideo:
-        if video_path not in self.seen:
-            self.seen.add(video_path)
-            self.paths.append(video_path)
+    def preprocess(
+        self, video_path: str, *, max_duration: float | None = None,
+        video_start: float = 0.0, video_end: float | None = None,
+        recent_video: bool = True,
+    ) -> CodecVideo:
+        start, end = codec_video_bounds(
+            video_path, start=video_start, end=video_end, max_duration=max_duration,
+        )
+        self._record(video_path, start, end)
         return self._dummy()
 
     def load_audio(self, video_path: str) -> np.ndarray:
-        if video_path not in self.seen:
-            self.seen.add(video_path)
-            self.paths.append(video_path)
+        self._record(video_path, None)
         return np.zeros(0, dtype=np.float32)
 
 
@@ -76,6 +94,7 @@ def _load_codec_config(path: str) -> dict[str, Any]:
     for key in (
         "codec",
         "eval_config.backend.codec",
+        "backend.codec",
         "dataset_config.extra_kwargs.codec",
     ):
         selected = OmegaConf.select(loaded, key)
@@ -88,7 +107,9 @@ def _load_codec_config(path: str) -> dict[str, Any]:
     return codec
 
 
-def _collect_tasks(task_names: list[str], limit: int | None, offset: int) -> list[str]:
+def _collect_tasks(
+    task_names: list[str], limit: int | None, offset: int,
+) -> list[tuple[str, float | None, float | None]]:
     from lmms_eval.tasks import TaskManager
 
     from aero_realtime.eval.task import Task
@@ -103,25 +124,38 @@ def _collect_tasks(task_names: list[str], limit: int | None, offset: int) -> lis
         for unit_id in task.items(rank=0, world_size=1, limit=limit, offset=offset):
             task.build(unit_id, collector)
         print(f"[codec-cache] resolved {name}", flush=True)
-    return collector.paths
+    return collector.requests
 
 
 def _build_one(args: tuple) -> tuple[str, str | None]:
-    video_path, codec_config, cache_root, skip_existing = args
-    target = codec_cache_file(cache_root, codec_config, video_path)
+    request, codec_config, cache_root, skip_existing = args
+    video_path, start, end = request
+    label = f"{video_path} [{start}, {end}]"
+    target = (
+        codec_audio_cache_file(cache_root, codec_config, video_path)
+        if start is None
+        else codec_cache_file(cache_root, codec_config, video_path, start=start, end=end)
+    )
     if skip_existing and os.path.exists(target):
-        return video_path, None
+        return label, None
     try:
-        video = preprocess_codec_video(video_path, codec_config=codec_config)
         from aero_realtime.eval.models.codec_utils import load_video_audio
 
-        audio = load_video_audio(video_path)
+        if start is None:
+            audio = load_cached_audio(video_path, codec_config=codec_config, cache_root=cache_root)
+            if audio is None:
+                audio = load_video_audio(video_path)
+            save_audio_cache(video_path, audio, codec_config=codec_config, cache_root=cache_root)
+            return label, None
+        video = preprocess_codec_video(video_path, codec_config=codec_config, start=start, end=end)
+        audio = load_video_audio(video_path) if start == 0.0 and end is None else None
         save_codec_cache(
-            video_path, video, audio, codec_config=codec_config, cache_root=cache_root
+            video_path, video, audio, codec_config=codec_config, cache_root=cache_root,
+            start=start, end=end,
         )
-        return video_path, None
+        return label, None
     except Exception as error:  # noqa: BLE001 - reported, not fatal
-        return video_path, f"{type(error).__name__}: {error}"
+        return label, f"{type(error).__name__}: {error}"
 
 
 def main() -> int:
@@ -161,12 +195,13 @@ def main() -> int:
         paths = paths[
             args.offset : args.offset + args.limit if args.limit is not None else None
         ]
+        requests = [(path, 0.0, None) for path in paths]
     else:
         task_names = [name.strip() for name in args.tasks.split(",") if name.strip()]
-        paths = _collect_tasks(task_names, args.limit, args.offset)
-    print(f"[codec-cache] {len(paths)} unique videos -> {cache_root}/{fingerprint}")
+        requests = _collect_tasks(task_names, args.limit, args.offset)
+    print(f"[codec-cache] {len(requests)} unique requests -> {cache_root}/{fingerprint}")
 
-    work = [(path, codec_config, cache_root, not args.force) for path in paths]
+    work = [(request, codec_config, cache_root, not args.force) for request in requests]
     from tqdm import tqdm
 
     if args.num_workers <= 1:
@@ -185,7 +220,7 @@ def main() -> int:
     for path, error in failures:
         print(f"[codec-cache] FAIL {path}: {error}", flush=True)
     print(
-        f"[codec-cache] done: {len(paths) - len(failures)} ok, {len(failures)} failed"
+        f"[codec-cache] done: {len(requests) - len(failures)} ok, {len(failures)} failed"
     )
     return 0 if not failures else 1
 

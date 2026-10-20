@@ -65,7 +65,9 @@ class OVOBenchTask(Task):
             visuals, prompt, terminal = payload[0], payload[1], payload[2]
             if terminal:
                 break
-            samples.append(self._clip_sample(visuals[0], prompt, model))
+            samples.append(self._clip_sample(
+                visuals[0], prompt, model, video_end=model.video_duration(visuals[0]),
+            ))
         return samples
 
     def _clip_sample(
