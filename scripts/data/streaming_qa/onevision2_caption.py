@@ -58,8 +58,11 @@ TIME_RANGE_RE = re.compile(
     re.IGNORECASE,
 )
 SEGMENT_RE = re.compile(
-    r"^#{1,6}\s*Segment\s*\d+\s*:\s*(?P<a>\d+(?:\.\d+)?)\s*s\s*[-–—]\s*"
-    r"(?P<b>\d+(?:\.\d+)?)\s*s",
+    r"^#{1,6}\s*(?:Segment\s*\d+[^\n]*?)?"
+    r"(?P<a>\d+(?::\d{2}){1,2}|\d+(?:\.\d+)?)\s*"
+    r"(?:s(?:ec(?:ond)?s?)?)?\s*(?:[-–—]|to)\s*"
+    r"(?P<b>\d+(?::\d{2}){1,2}|\d+(?:\.\d+)?)\s*"
+    r"(?:s(?:ec(?:ond)?s?)?)?(?=\s|[)\r\n]|$)",
     re.IGNORECASE | re.MULTILINE,
 )
 BULLET_PREFIX_RE = re.compile(r"^\s*(?:[-*]\s+|\d+\.\s+|#{1,6}\s*)")
@@ -106,8 +109,12 @@ def parse_segment_headers(content: str) -> List[Segment]:
             if line:
                 lines.append(line)
         text = clean_text(" ".join(lines))
-        if len(text) >= 15:
-            segments.append(Segment(float(match.group("a")), float(match.group("b")), text))
+        stamps = [
+            sum(float(part) * 60**index for index, part in enumerate(value.split(":")[::-1]))
+            for value in (match.group("a"), match.group("b"))
+        ]
+        if len(text) >= 15 and stamps[1] > stamps[0]:
+            segments.append(Segment(stamps[0], stamps[1], text))
     return segments
 
 
