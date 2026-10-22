@@ -99,7 +99,7 @@ def merge_actions(keys, buttons, dx, dy, units, width, height, idle_frames):
             totals_x[:output_count], totals_y[:output_count])
 
 
-def system_prompt(key_names: list[str], game: str) -> str:
+def system_prompt(key_names: list[str], game: str, max_action_tokens: int = 200) -> str:
     return (
         f"You control {game} using keyboard and mouse actions. After each one-second "
         "video/audio observation, output only the actions for the NEXT 1000 ms. "
@@ -121,7 +121,7 @@ def system_prompt(key_names: list[str], game: str) -> str:
         "the segment duration; do not repeat it every frame. [500,500] means no "
         "mouse movement. Adjacent neutral segments can hold keys/buttons. "
         "A whole second with no input is 1000,0,0,[500,500]. "
-        "Output at most 200 Qwen3.5 tokens, without whitespace or explanation."
+        f"Output at most {max_action_tokens} Qwen3.5 tokens, without whitespace or explanation."
     )
 
 
@@ -150,8 +150,15 @@ def load_session(session: Path, duration: float):
 
 
 def build(args):
+    max_action_tokens = args.max_action_tokens
+    if max_action_tokens <= 0:
+        raise ValueError("max_action_tokens must be positive")
+    context_seconds = args.context_seconds
+    if context_seconds < 0:
+        raise ValueError("context_seconds must be nonnegative")
     root = args.data_root.resolve()
-    output = args.output or root / "parquet/game_actions_200tokens.parquet"
+    suffix = f"_context{context_seconds}s" if context_seconds else ""
+    output = args.output or root / f"parquet/game_actions_{max_action_tokens}tokens{suffix}.parquet"
     output = output.resolve()
     config_path = output.with_suffix(".yaml")
     report_path = output.with_suffix(".stats.json")
@@ -182,6 +189,7 @@ def build(args):
     counts = Counter()
     session_stats = []
     row_lengths = []
+    action_lengths = []
     buffer = []
     with output.open("xb") as handle, pq.ParquetWriter(handle, SCHEMA, compression="zstd") as writer:
         for ordinal, meta in enumerate(metadata, 1):
@@ -223,21 +231,22 @@ def build(args):
                 texts, add_special_tokens=False,
             )])
             previous_valid = (seconds > 0) & complete[np.maximum(0, seconds - 1)]
-            keep = (token_counts <= 200) & ~out_of_range & previous_valid
+            keep = (token_counts <= max_action_tokens) & ~out_of_range & previous_valid
             counts["complete_action_seconds"] += len(seconds)
-            counts["over200_seconds"] += int((token_counts > 200).sum())
+            counts[f"over{max_action_tokens}_seconds"] += int((token_counts > max_action_tokens).sum())
             counts["out_of_range_seconds"] += int(out_of_range.sum())
             counts["without_valid_previous_second"] += int((~previous_valid).sum())
             counts["kept_action_seconds"] += int(keep.sum())
             selected = np.flatnonzero(keep)
             cuts = np.flatnonzero(np.diff(seconds[selected]) != 1) + 1
-            prompt = system_prompt(list(key_names.values()), meta["game_label"])
+            prompt = system_prompt(list(key_names.values()), meta["game_label"], max_action_tokens)
             session_rows = 0
             for run in np.split(selected, cuts):
                 if not len(run):
                     continue
                 action_start, action_end = int(seconds[run[0]]), int(seconds[run[-1]]) + 1
-                video_start, video_end = action_start - 1, action_end - 1
+                video_start = max(0, action_start - 1 - context_seconds)
+                video_end = min(meta["duration_seconds"], action_end - 1 + context_seconds)
                 video_url = f"sessions/{session.name}/video/prehud.mp4"
                 messages = [
                     {"role": "system", "time": None,
@@ -247,7 +256,7 @@ def build(args):
                                    "video_end": float(video_end)}}]},
                 ]
                 messages.extend({
-                    "role": "assistant", "time": float(seconds[i] - action_start),
+                    "role": "assistant", "time": float(seconds[i] - video_start - 1),
                     "content": [{"type": "text", "text": texts[i], "video_url": None}],
                 } for i in run)
                 buffer.append({
@@ -255,7 +264,8 @@ def build(args):
                     "realtime": True, "duration": float(video_end - video_start),
                     "user_audio": None, "messages": json.dumps(messages, separators=(",", ":")),
                 })
-                row_lengths.append(len(run))
+                row_lengths.append(video_end - video_start)
+                action_lengths.append(len(run))
                 counts["rows"] += 1
                 session_rows += 1
                 if len(buffer) >= 512:
@@ -275,8 +285,13 @@ def build(args):
         "source": str(root), "output": str(output),
         "row_length_seconds_quantiles": dict(zip(["min", "p50", "p90", "p95", "p99", "max"],
             np.quantile(row_lengths, [0, .5, .9, .95, .99, 1]).tolist())) if row_lengths else {},
+        "action_length_seconds_quantiles": dict(zip(["min", "p50", "p90", "p95", "p99", "max"],
+            np.quantile(action_lengths, [0, .5, .9, .95, .99, 1]).tolist())) if action_lengths else {},
         "retained_hours": counts["kept_action_seconds"] / 3600,
-        "rules": {"max_action_tokens_per_second": 200, "merge_pause_ms": 50,
+        "video_hours_including_context": sum(row_lengths) / 3600,
+        "rules": {"max_action_tokens_per_second": max_action_tokens, "merge_pause_ms": 50,
+                  "context_seconds_each_side": context_seconds,
+                  "context_annotations": "media only; shift original action times without adding targets",
                   "split_on": "key/button/unit changes or mouse axis reversal",
                   "normalization": "500+1000*segment_total_delta/video_dimension",
                   "out_of_range": "split merged moves; reject any remaining out-of-range second",
@@ -297,5 +312,7 @@ if __name__ == "__main__":
                         default=Path("/frankweiliu/kckczhang/data/game-recordings-v4"))
     parser.add_argument("--output", type=Path)
     parser.add_argument("--tokenizer", default="Qwen/Qwen3.5-4B")
+    parser.add_argument("--max-action-tokens", type=int, default=200)
+    parser.add_argument("--context-seconds", type=int, default=0)
     parser.add_argument("--sessions", nargs="+")
     build(parser.parse_args())
