@@ -23,6 +23,7 @@ class AeroRealtimeStreamDataProcessor(AeroRealtimeDataProcessor):
     """Aero Realtime processor for sparse codec video and per-second text."""
 
     fixed_rate_text = True
+    text_hz_rates = (13, 25, 50)
 
     def __init__(self, config: ProcessorConfig) -> None:
         super().__init__(config)
@@ -55,8 +56,8 @@ class AeroRealtimeStreamDataProcessor(AeroRealtimeDataProcessor):
         self._text_hz = text_hz if text_hz is not None else self.default_text_hz
         if self._text_hz != "auto":
             self._text_hz = int(self._text_hz)
-            if self._text_hz not in (13, 25):
-                raise ValueError("text_hz must be auto, 13, or 25")
+            if self._text_hz not in self.text_hz_rates:
+                raise ValueError("text_hz must be auto, 13, 25, or 50")
 
         audio_features = audio_attention_mask = None
         if self.enable_audio:
@@ -283,7 +284,7 @@ class AeroRealtimeStreamDataProcessor(AeroRealtimeDataProcessor):
         video_id = self.video_token_id
         pad_id = self.rt_pad_id
         fill_id = tok.convert_tokens_to_ids("<|rt_fill|>")
-        rates = (13, 25) if self._text_hz == "auto" else (self._text_hz,)
+        rates = self.text_hz_rates if self._text_hz == "auto" else (self._text_hz,)
         rate_ids = {hz: tok.convert_tokens_to_ids(f"<|rt_{hz}hz|>") for hz in rates}
         eos_id = tok.eos_token_id
         audio_lengths = (audio_attention_mask.sum(-1) // 2).tolist() if audio_attention_mask is not None else []
@@ -345,7 +346,7 @@ class AeroRealtimeStreamDataProcessor(AeroRealtimeDataProcessor):
                 ids.append(pad_id)
                 labels.append(pad_id)
             else:
-                text_hz = (13 if len(active[1]) <= 13 else 25) if self._text_hz == "auto" else self._text_hz
+                text_hz = next((hz for hz in rates if len(active[1]) <= hz), rates[-1])
                 content = active[1][:text_hz]
                 del active[1][:text_hz]
                 chunk = [rate_ids[text_hz]] + content + [fill_id] * (text_hz - len(content)) + [eos_id]

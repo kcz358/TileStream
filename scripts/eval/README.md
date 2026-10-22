@@ -1,5 +1,23 @@
 # Evaluation
 
+## Native Qwen with vLLM
+
+Use `backend=qwen_vllm` for native Qwen3.5 inference over the same task prompts,
+video bounds, frame times, and resized full frames as Aero evaluation. The
+default budget is 256 frames, with thinking disabled. SQA keeps previous
+generated answers as text; Forward runs independent rounds. Qwen3.5 consumes
+video and text, so audio-dependent questions receive visual input only.
+
+```bash
+NPROC=8 BATCH=1 scripts/eval/run_dp.sh Qwen/Qwen3.5-9B ovobench backend=qwen_vllm
+NPROC=8 BATCH=1 scripts/eval/run_dp.sh Qwen/Qwen3.5-9B streamingbench backend=qwen_vllm
+```
+
+Generation uses Qwen3.5 defaults (`temperature=0.7`, `top_p=0.8`, `top_k=20`)
+with a 128-token answer budget. These options remain backend Hydra overrides.
+vLLM receives pre-sampled frames with resizing and frame sampling disabled.
+Its video processor retains native temporal patching and timestamp handling.
+
 This runner launches independent dataset shards, pins each shard to its own GPU
 group, and aggregates their sample JSONL files without rerunning inference.
 

@@ -376,7 +376,7 @@ def _seconds_payload(proc, sample, sparse) -> list:
     input_ids = sample["input_ids"].reshape(-1).tolist()
     labels = sample["labels"].reshape(-1).tolist()
     rate_ids = {
-        tokenizer.convert_tokens_to_ids(f"<|rt_{hz}hz|>"): hz for hz in (13, 25)
+        tokenizer.convert_tokens_to_ids(f"<|rt_{hz}hz|>"): hz for hz in proc.text_hz_rates
     }
     fill_id = tokenizer.convert_tokens_to_ids("<|rt_fill|>")
     media_ids = {

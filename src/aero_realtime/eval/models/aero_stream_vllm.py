@@ -112,14 +112,18 @@ def _window_prompt(tokenizer, video_blocks: int, audio: bool, text: str) -> list
     return ids
 
 
+def _text_rates(config) -> dict[int, int]:
+    return {
+        token_id: hz
+        for hz in (13, 25, 50)
+        if (token_id := getattr(config, f"rt_{hz}hz_token_index", None)) is not None
+    }
+
+
 def _format_window(tokenizer, token_ids: list[int], config) -> str:
     if not token_ids or token_ids[0] == config.rt_pad_token_index:
         return ""
-    rates = {
-        config.rt_13hz_token_index: 13,
-        config.rt_25hz_token_index: 25,
-    }
-    rate = rates.get(token_ids[0])
+    rate = _text_rates(config).get(token_ids[0])
     if rate is None:
         return tokenizer.decode(token_ids, skip_special_tokens=True)
     content = token_ids[1 : rate + 1]
@@ -303,10 +307,7 @@ class AeroStreamModel:
         self._engine = AsyncLLM.from_engine_args(AsyncEngineArgs(**kwargs))
         self._tokenizer = self._engine.tokenizer
         self._hf_config = self._engine.model_config.hf_config
-        self._rates = {
-            self._hf_config.rt_13hz_token_index: 13,
-            self._hf_config.rt_25hz_token_index: 25,
-        }
+        self._rates = _text_rates(self._hf_config)
 
     def preprocess(
         self,
@@ -471,11 +472,7 @@ class AeroStreamModel:
 
         decision_params = SamplingParams(
             max_tokens=1,
-            allowed_token_ids=[
-                # self._hf_config.rt_pad_token_index,
-                self._hf_config.rt_13hz_token_index,
-                self._hf_config.rt_25hz_token_index,
-            ],
+            allowed_token_ids=list(self._rates),
             output_kind=RequestOutputKind.DELTA,
             skip_clone=True,
             **self._sampling,

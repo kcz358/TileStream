@@ -29,9 +29,12 @@ dataset_config:
     codec_backend: on_the_fly
     codec:
       # select: drop low-bitcost patches; merge: re-encode sampled frames and merge regions.
-      mode: select
+      mode: merge
       # Used only with mode: merge; fields map to codec_video_prep.CodecMergeConfig.
       merge:
+        adaptive_gop: true
+        adaptive_gop_gamma: 0.0
+        adaptive_gop_percentile: 75.0
         encoder_preset: fast
         encoder_threads: 4
         encoder_frame_threads: 4

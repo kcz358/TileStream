@@ -43,7 +43,7 @@ RUN printf '%s\n' 'hydra-core==1.3.2' >> /opt/inference-constraints.txt
 
 # vLLM 0.21 cu130 kernels with Aero models/processors from fork commit 33932f9729.
 COPY docker/wheels/vllm-0.21.0+aero33932f9729.cu130-cp312-cp312-linux_x86_64.whl /wheels/
-COPY docker/wheels/codec_video_prep-0.2.9-1merge-cp312-cp312-linux_x86_64.whl /wheels/
+COPY docker/wheels/codec_video_prep-0.2.9-cp312-cp312-linux_x86_64.whl /wheels/
 
 RUN uv pip install --python "$VENV/bin/python" \
         --constraint /opt/inference-constraints.txt \

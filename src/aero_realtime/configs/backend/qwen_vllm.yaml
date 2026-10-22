@@ -1,0 +1,21 @@
+# @package eval_config.backend
+defaults:
+  - aero_stream_vllm
+  - _self_
+
+name: qwen_vllm
+model: Qwen/Qwen3.5-9B
+max_model_len: 65536
+max_num_seqs: 4
+max_num_batched_tokens: 65536
+limit_mm_per_prompt:
+  video: 1
+  image: 0
+max_tokens: 128
+enable_thinking: false
+temperature: 0.7
+top_k: 20
+top_p: 0.8
+codec:
+  mode: full
+  max_frames: 256

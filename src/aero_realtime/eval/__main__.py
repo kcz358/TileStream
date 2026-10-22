@@ -47,7 +47,20 @@ def _build_model(config: dict[str, Any]):
 
     if not config.get("model"):
         raise ValueError("eval_config.backend.model is required")
-    return AeroStreamModel(
+    name = config.get("name", "aero_stream_vllm")
+    model_class = AeroStreamModel
+    extra = {}
+    if name == "qwen_vllm":
+        from aero_realtime.eval.models.qwen_vllm import QwenVLLMModel
+
+        model_class = QwenVLLMModel
+        extra = {
+            "max_tokens": config.get("max_tokens", 128),
+            "enable_thinking": config.get("enable_thinking", False),
+        }
+    elif name != "aero_stream_vllm":
+        raise ValueError(f"unknown evaluation backend: {name}")
+    return model_class(
         model=config["model"],
         tensor_parallel_size=config.get("tensor_parallel_size", 1),
         max_model_len=config.get("max_model_len", 32768),
@@ -64,6 +77,7 @@ def _build_model(config: dict[str, Any]):
         codec=config.get("codec"),
         codec_cache_root=config.get("codec_cache_root"),
         recent_video=config.get("recent_video"),
+        **extra,
     )
 
 

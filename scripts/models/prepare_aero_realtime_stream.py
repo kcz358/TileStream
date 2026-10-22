@@ -21,7 +21,8 @@ from aero_realtime.models.aero_realtime_stream import (
 
 TOKENS = ["<|audio_start|>", "<|audio_end|>", "<|audio_pad|>",
           "<|rt_start|>", "<|rt_pad|>", "<|rt_speak|>", "<|rt_end|>",
-          "<|rt_13hz|>", "<|rt_25hz|>", "<|rt_fill|>"]
+          "<|rt_13hz|>", "<|rt_25hz|>", "<|rt_fill|>",
+          "<|rt_50hz|>"]
 
 
 def audio_weights(directory):
@@ -82,6 +83,7 @@ def main():
         rt_end_token_index=token_id("<|rt_end|>"),
         rt_13hz_token_index=token_id("<|rt_13hz|>"),
         rt_25hz_token_index=token_id("<|rt_25hz|>"),
+        rt_50hz_token_index=token_id("<|rt_50hz|>"),
         rt_fill_token_index=token_id("<|rt_fill|>"),
         audio_length_per_tok=100,
     )
