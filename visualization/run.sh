@@ -4,7 +4,7 @@
 #   visualization/run.sh [PORT] [PARQUET]
 #
 # Then open http://<host>:<PORT> and enter the parquet path, data folder and
-# model type. Press "Generate frames" to run the real stream/codec processor.
+# model type. Click "Generate video" to run the real stream/codec processor.
 
 set -euo pipefail
 

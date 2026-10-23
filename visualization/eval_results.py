@@ -19,6 +19,7 @@ _SAMPLES = {}
 _CACHE_INDEX = {}
 _PREVIEWS = {}
 _GENERATED = {}
+_VIDEOS = {}
 _GENERATE_LOCK = threading.Lock()
 _GENERATED_DIRECTORY = tempfile.TemporaryDirectory(prefix="aero-eval-preview-")
 _LOCK = threading.Lock()
@@ -117,6 +118,42 @@ def _selected(body):
 def _prediction(sample):
     payload = {k: v for k, v in sample.items() if k not in _BASE_KEYS}
     return json.dumps([sample.get("filtered_resps", sample.get("resps")), payload], sort_keys=True, ensure_ascii=False)
+
+
+def _ovo_incorrect(records):
+    try:
+        from lmms_eval.tasks.ovobench.score_utils.score import calculate_score_backward_realtime, calculate_score_forward
+    except ModuleNotFoundError as error:
+        if error.name != "lmms_eval":
+            raise
+        root = Path(__file__).resolve().parents[1]
+        code = ("import json,sys; sys.path.insert(0, sys.argv[1]); "
+                "from visualization.eval_results import _ovo_incorrect; "
+                "json.dump(_ovo_incorrect(json.load(sys.stdin)), sys.stdout)")
+        result = subprocess.run([str(root / ".venv-eval/bin/python"), "-c", code, str(root)],
+                                input=json.dumps(records), capture_output=True, text=True, check=True)
+        return json.loads(result.stdout)
+    errors = []
+    for record in records:
+        scorer = calculate_score_forward if "test_info" in record else calculate_score_backward_realtime
+        _, scores = scorer([record.copy()])
+        errors.append(any(not score for values in scores.values() for score in values))
+    return errors
+
+
+def _saved_incorrect(sample):
+    def visit(value):
+        if isinstance(value, dict):
+            for key, child in value.items():
+                if key in ("correct", "answer_correct", "judge_score") and child is not None and not child:
+                    return True
+                if key not in _BASE_KEYS and visit(child):
+                    return True
+        elif isinstance(value, list):
+            return any(visit(child) for child in value)
+        return False
+
+    return visit(sample)
 
 
 def _question_text(doc):
@@ -251,10 +288,15 @@ def comparison(body):
     aligned = {}
     for run in runs:
         path = run["samples"].get(task)
-        for key, sample in (_samples(path) if path else {}).items():
-            entry = aligned.setdefault(key, {"key": key, "doc": sample.get("doc", {}), "present": [], "predictions": []})
+        samples = _samples(path) if path else {}
+        ovo_records = [(key, sample.get("back_real_acc") or sample.get("forward_acc")) for key, sample in samples.items()
+                       if sample.get("back_real_acc") or sample.get("forward_acc")]
+        ovo_errors = dict(zip((key for key, _ in ovo_records), _ovo_incorrect([record for _, record in ovo_records]))) if ovo_records else {}
+        for key, sample in samples.items():
+            entry = aligned.setdefault(key, {"key": key, "doc": sample.get("doc", {}), "present": [], "predictions": [], "incorrect": False})
             entry["present"].append(run["id"])
             entry["predictions"].append(_prediction(sample))
+            entry["incorrect"] |= ovo_errors.get(key, _saved_incorrect(sample))
     rows = []
     for entry in aligned.values():
         doc = entry["doc"]
@@ -264,6 +306,7 @@ def comparison(body):
             "question": _question_text(doc),
             "present": len(entry["present"]),
             "different": len(entry["present"]) != len(runs) or len(set(entry["predictions"])) > 1,
+            "incorrect": entry["incorrect"],
         })
     return {"rows": rows, "runs": [{k: r[k] for k in ("id", "model", "date", "metrics")} for r in runs]}
 
@@ -421,6 +464,8 @@ def sample_detail(body):
         sample = _samples(path).get(body["key"]) if path else None
         run["task"] = body["task"]
         media = _media_entries(run, sample.get("doc", {}), body.get("cache_root")) if sample else []
+        for entry in media:
+            entry["annotation"] = video_annotation(sample, entry["source"])
         columns.append({
             **{key: run[key] for key in ("id", "model", "date", "codec", "codec_yaml", "recent_video")},
             "cache_root": body.get("cache_root") or run["cache_root"],
@@ -430,6 +475,26 @@ def sample_detail(body):
             "media": media,
         })
     return {"columns": columns}
+
+
+def video_annotation(sample, source):
+    view = _sample_view(sample)
+    matching = next((r for r in view["rounds"] if r.get("clip") == Path(source).name), None)
+    if matching:
+        return {key: matching[key] for key in ("question", "reference", "response")}
+    annotation = {key: view[key] for key in ("question", "reference", "response")}
+    proactive = sample.get("streamingbench_proactive")
+    if proactive:
+        annotation["events"] = [
+            {"time": float(turn["time"]), "response": turn["content"]}
+            for turn in proactive.get("dialog_history", []) if turn.get("role") == "assistant"
+        ]
+    elif view["rounds"]:
+        annotation["events"] = [
+            {"time": float(turn.get("time") or 0), **{key: turn[key] for key in ("question", "reference", "response")}}
+            for turn in view["rounds"]
+        ]
+    return annotation
 
 
 def cache_metadata(path):
@@ -535,6 +600,25 @@ def prepare_preview(body):
                 "source": entry["source"], "mode": "cache",
                 "codec_mode": entry["codec"].get("mode", "select"),
                 "regions_error": str(error)}
+
+
+def prepare_video(body):
+    entry = body["media"]
+    source = Path(entry["source"])
+    stat = source.stat()
+    key = hashlib.sha256(json.dumps([2, str(source), stat.st_mtime_ns, stat.st_size,
+                                    entry["codec"], entry["sampling"], entry.get("annotation")], sort_keys=True).encode()).hexdigest()
+    with _GENERATE_LOCK:
+        if key not in _VIDEOS:
+            prefix = Path(_GENERATED_DIRECTORY.name) / key
+            request = {**entry, "output": str(prefix) + ".safetensors", "video_output": str(prefix) + ".mp4"}
+            python = Path(__file__).resolve().parents[1] / ".venv-eval/bin/python"
+            process = subprocess.run([str(python), str(Path(__file__).with_name("eval_preview.py"))],
+                                     input=json.dumps(request), capture_output=True, text=True)
+            if process.returncode:
+                raise RuntimeError((process.stderr or process.stdout)[-4000:])
+            _VIDEOS[key] = json.loads(process.stdout.strip().splitlines()[-1])
+        return _VIDEOS[key]
 
 
 def _original_frames(source, timestamps, sizes):

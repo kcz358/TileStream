@@ -41,16 +41,19 @@ for _p in (
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-DEFAULT_STREAM_CKPT = "/sn-post/kckczhang/checkpoints/aero-realtime-stream-qwen3-vl-8B-init"
+DEFAULT_STREAM_CKPT = "/sn-post/kckczhang/checkpoints/aero-realtime-stream-qwen3-5-9B-init"
 DEFAULT_DATA_ROOT = "/sn-post/kckczhang/data/LLaVA-Video-178K"
 with open(os.path.join(_REPO_ROOT, "scripts", "train", "stream_fp8.yaml")) as _config_file:
     DEFAULT_CODEC_CONFIG = yaml.safe_load(_config_file)["dataset_config"]["extra_kwargs"]["codec"]
+DEFAULT_CODEC_CONFIG.update(max_frames=256, score_source="bitcost_mv", retain_ratio=0.3)
 
 _TABLE_CACHE: dict = {}
 _PROC_CACHE: dict = {}
 _SPARSE_CACHE: dict = {}
 _FRAME_CACHE: dict = {}
 _LOCK = threading.Lock()
+_CODEC_LOCK = threading.Lock()
+_VIDEO_DIRECTORY = tempfile.TemporaryDirectory(prefix="aero-train-preview-")
 
 
 # --- data loading ----------------------------------------------------------
@@ -216,7 +219,24 @@ def _get_sparse(video_path: str, duration, codec_config: dict, *, start=0.0, end
     actual_duration = float(
         AeroRealtimeStreamIterableDataset._probe_video_duration(video_path) or duration or 0.0
     )
-    sparse = preprocess_video(video_path, codec_config, actual_duration, start=start, end=end)
+    import codec_video_prep
+    from visualization.preview_video import merge_regions
+
+    with _CODEC_LOCK:
+        original = codec_video_prep.run_preinfer_memory
+        captured = {}
+
+        def capture(*args, **kwargs):
+            result = original(*args, **kwargs)
+            captured["result"] = result
+            return result
+
+        codec_video_prep.run_preinfer_memory = capture
+        try:
+            sparse = preprocess_video(video_path, codec_config, actual_duration, start=start, end=end)
+        finally:
+            codec_video_prep.run_preinfer_memory = original
+        sparse.preview_regions = merge_regions(captured.get("result"), sparse.frame_ids)
     clip_end = min(actual_duration, end) if end is not None else actual_duration
     result = (sparse, max(0.0, clip_end - start))
     with _LOCK:
@@ -443,6 +463,38 @@ def _audio_payload(waveform, points: int = 1600) -> dict:
     }
 
 
+def _training_annotation(seconds: list) -> dict:
+    events = []
+    target = ""
+    target_start = None
+    previous_spoke = False
+    for window in seconds:
+        second = window["second"]
+        event = {"time": second}
+        if window["user_text"].strip():
+            event["question"] = f'{second}s: {window["user_text"]}'
+        text = window["assistant_text"]
+        if text.strip():
+            if previous_spoke and not window["user_text"].strip():
+                target += text
+            else:
+                target, target_start = text, second
+            target_stop = second + 1
+            event["response"] = f"{target_start}–{target_stop}s: {target}"
+        previous_spoke = bool(text.strip())
+        if target:
+            window.update(assistant_display=target, assistant_start=target_start,
+                          assistant_stop=target_stop)
+        if len(event) > 1:
+            events.append(event)
+    return {
+        "initial_response": "",
+        "omit_empty": True,
+        "labels": {"question": "User", "response": "Assistant (training target)"},
+        "events": events,
+    }
+
+
 def _ensure_sampled_frames(video_path: str, max_side: int, frame_ids: list[int]) -> dict[int, str]:
     """Decode and cache only the source frames selected by the training codec."""
     key = (os.path.abspath(video_path), int(max_side))
@@ -536,7 +588,27 @@ def _build_frames_response(body: dict) -> dict:
         for frame in frame_patches
     ]
 
+    from pathlib import Path
+    from uuid import uuid4
+    from aero_realtime.dataset.aero_realtime_stream.iterable import _messages, _video_request
+    from visualization.preview_video import annotate_video, render_video
+
+    messages, _ = _messages(row)
+    _, clip_start, _ = _video_request(messages, row.get("duration"))
+    seconds = _seconds_payload(proc, sample, sparse)
+    annotation = _training_annotation(seconds)
+    video = render_video(abs_url, sparse.patches.numpy(), sparse.patch_positions.numpy(),
+                         sparse.frame_pts, sparse.frame_patch_counts, sparse.frame_grid_hw,
+                         Path(_VIDEO_DIRECTORY.name) / f"{uuid4().hex}.mp4",
+                         mode=codec_config.get("mode", "select"), regions=sparse.preview_regions,
+                         start=clip_start, duration=max(len(waveform) / 16000, len(seconds)), relative_pts=True,
+                         waveform=waveform)
+    annotated = Path(_VIDEO_DIRECTORY.name) / f"{uuid4().hex}.mp4"
+    annotate_video(video["video_path"], annotated, annotation)
+    video["video_path"] = str(annotated)
+
     return {
+        **video,
         "model_type": model_type,
         "codec_mode": codec_config.get("mode", "select"),
         "processor_name": processor_name,
@@ -546,7 +618,7 @@ def _build_frames_response(body: dict) -> dict:
         "frame_side": frame_side,
         "num_frames": len(frames_payload),
         "frames": frames_payload,
-        "seconds": _seconds_payload(proc, sample, sparse),
+        "seconds": seconds,
         "audio": _audio_payload(waveform),
         **_tokens_payload(proc, sample),
     }
@@ -738,12 +810,13 @@ class _Handler(BaseHTTPRequestHandler):
             if parsed.path == "/api/frames":
                 self._send_json(_build_frames_response(body))
                 return
-            if parsed.path in ("/api/eval/compare", "/api/eval/sample", "/api/eval/prepare"):
+            if parsed.path in ("/api/eval/compare", "/api/eval/sample", "/api/eval/prepare", "/api/eval/prepare-video"):
                 from visualization import eval_results
 
                 function = {"/api/eval/compare": eval_results.comparison,
                             "/api/eval/sample": eval_results.sample_detail,
-                            "/api/eval/prepare": eval_results.prepare_preview}[parsed.path]
+                            "/api/eval/prepare": eval_results.prepare_preview,
+                            "/api/eval/prepare-video": eval_results.prepare_video}[parsed.path]
                 self._send_json(function(body))
                 return
             self._send_json({"error": f"unknown path {parsed.path}"}, 404)
@@ -856,7 +929,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
     <button id="nextBtn">Next &#8594;</button>
     <span id="totalBadge" class="badge">-</span>
     <select id="rowSelect" style="min-width:240px"><option>load rows first…</option></select>
-    <button id="genBtn" class="primary">Generate frames</button>
+    <button id="genBtn" class="primary" disabled>Generate video</button>
     <span id="status" class="muted"></span>
   </div>
   <details style="margin-top:10px">
@@ -876,27 +949,9 @@ INDEX_HTML = r"""<!DOCTYPE html>
       <div id="messages" class="muted">Load a parquet and pick a row.</div>
     </section>
     <section id="framesSection" style="display:none">
-      <h2>Frames &amp; codec patches <span class="muted" id="frameMeta"></span></h2>
-      <div class="legend">
-        <span class="item"><i class="swatch" style="background:#22c55e"></i><span id="keptLegend">selected patch</span></span>
-        <span class="item"><i class="swatch" style="background:#101216;border:1px solid #555"></i><span id="droppedLegend">dropped patch (dimmed)</span></span>
-      </div>
-      <div class="frame-controls">
-        <button id="secondPrev">&#8592; Prev second</button>
-        <select id="secondSelect" aria-label="Second window"></select>
-        <button id="secondNext">Next second &#8594;</button>
-        <label for="secondJump">Jump to (s)</label>
-        <input id="secondJump" type="number" min="0" step="1" value="0"/>
-        <button id="jumpBtn">Go</button>
-        <button id="playSecond">&#9654; Play second</button>
-        <button id="framePrev">&#8592; Frame</button>
-        <button id="frameNext">Frame &#8594;</button>
-        <span id="frameInfo" class="muted"></span>
-      </div>
-      <div class="scrub-top">
-        <input id="scrub" type="range" min="0" max="0" value="0"/>
-      </div>
-      <canvas id="mainFrame"></canvas>
+      <h2>Original / codec video <span class="muted" id="frameMeta"></span></h2>
+      <video id="previewVideo" controls muted playsinline preload="auto" style="width:100%;max-height:70vh"></video>
+      <div><a id="videoDownload" style="color:#93c5fd" download="training-codec.mp4">Download video</a></div>
       <div id="secondText"></div>
     </section>
     <section id="audioSection" style="display:none">
@@ -907,7 +962,7 @@ INDEX_HTML = r"""<!DOCTYPE html>
   <div class="right">
     <section>
       <h2>input_ids / labels</h2>
-      <div id="stats" class="stats muted">Generate frames to inspect tokens.</div>
+      <div id="stats" class="stats muted">Click Generate video to inspect the video and tokens.</div>
       <div id="tokens" class="tokwrap"></div>
     </section>
   </div>
@@ -916,6 +971,8 @@ INDEX_HTML = r"""<!DOCTYPE html>
 <script>
 const $ = (id) => document.getElementById(id);
 let TOTAL = 0;
+let SAMPLE_READY = false;
+let ROW_REQUEST = 0;
 
 function setStatus(text) { $("status").textContent = text || ""; }
 
@@ -959,8 +1016,9 @@ async function loadRows() {
 }
 
 async function loadSample(index) {
-  stopSecondPlayback();
-  ++FRAME_REQUEST;
+  const version = ++ROW_REQUEST;
+  SAMPLE_READY = false;
+  invalidateVideo();
   const parquet = $("parquet").value.trim();
   $("index").value = index;
   $("rowSelect").value = String(index);
@@ -970,13 +1028,12 @@ async function loadSample(index) {
               + "&index=" + index
               + "&data_folder=" + encodeURIComponent($("dataFolder").value.trim());
     const data = await getJSON(url);
+    if (version !== ROW_REQUEST) return;
     renderMessages(data);
-    $("framesSection").style.display = "none";
-    $("audioSection").style.display = "none";
-    $("stats").textContent = "Generate frames to inspect tokens.";
-    $("tokens").innerHTML = "";
+    SAMPLE_READY = data.video_found;
+    $("genBtn").disabled = !SAMPLE_READY;
     setStatus("row " + index + (data.video_found ? "" : " (video missing!)"));
-  } catch (err) { setStatus(""); showError("messages", err); }
+  } catch (err) { if (version === ROW_REQUEST) { setStatus(""); showError("messages", err); } }
 }
 
 function renderMessages(data) {
@@ -988,6 +1045,7 @@ function renderMessages(data) {
   head.textContent = `id=${data.id}  realtime=${data.realtime}  duration=${data.duration}  track=${data.track || "-"}  video=${data.video_url || "-"}`;
   box.appendChild(head);
   for (const m of data.messages) {
+    if (m.role === "assistant" && !m.text?.trim()) continue;
     const div = document.createElement("div");
     div.className = "msg " + (m.role || "");
     const meta = document.createElement("div");
@@ -1001,164 +1059,74 @@ function renderMessages(data) {
   }
 }
 
-async function generateFrames() {
+let SAMPLE_REQUEST = 0;
+let SECONDS = [];
+let DISPLAY_SECOND = -1;
+function invalidateVideo() {
+  ++SAMPLE_REQUEST;
+  const video = $("previewVideo");
+  video.pause(); video.removeAttribute("src"); video.load();
+  video.onloadedmetadata = null;
+  $("framesSection").style.display = "none";
+  $("audioSection").style.display = "none";
+  $("tokens").replaceChildren();
+  $("secondText").replaceChildren();
+  $("stats").textContent = "Click Generate video to inspect the video and tokens.";
+  $("genBtn").disabled = !SAMPLE_READY;
+  SECONDS = []; DISPLAY_SECOND = -1;
+}
+async function generateFrames(version = ++SAMPLE_REQUEST) {
+  if (!SAMPLE_READY) return;
   const parquet = $("parquet").value.trim();
   const index = parseInt($("index").value || "0", 10);
   $("genBtn").disabled = true;
-  setStatus("preparing video + processor (first run may take a few minutes)…");
+  $("previewVideo").pause();
+  $("framesSection").style.display = "none";
+  $("stats").textContent = "Generating video and tokens…";
+  setStatus("generating codec comparison video online…");
   try {
-    const body = {
-      parquet, index,
-      data_folder: $("dataFolder").value.trim(),
-      model_type: $("modelType").value,
-      codec_config: $("codecConfig").value,
-    };
+    const body = {parquet, index, data_folder: $("dataFolder").value.trim(),
+                  model_type: $("modelType").value, codec_config: $("codecConfig").value};
     const data = await postJSON("/api/frames", body);
-    CTX = {
-      parquet, index,
-      data_folder: $("dataFolder").value.trim(),
-      frame_side: data.frame_side,
-      codec_config: body.codec_config,
-    };
-    renderFrames(data);
+    if (version !== SAMPLE_REQUEST) return;
+    SECONDS = data.seconds;
+    DISPLAY_SECOND = -1;
+    $("framesSection").style.display = "block";
+    $("frameMeta").textContent = `${data.codec_mode} · ${data.num_frames} sampled frames · ${data.num_gops} GOPs · original left / processed right`;
+    const url = "/api/eval/video?path=" + encodeURIComponent(data.video_path);
+    const video = $("previewVideo");
+    video.src = url;
+    $("videoDownload").href = url;
+    video.onloadedmetadata = () => { if (version === SAMPLE_REQUEST) video.play().catch(() => {}); };
+    renderSecond(0);
     renderTokens(data);
     renderAudio(data.audio);
     setStatus(`done: ${data.stats.length} tokens, ${data.stats.supervised} supervised`);
   } catch (err) {
-    setStatus(""); alert("Frames failed:\n" + (err.message || err));
+    if (version === SAMPLE_REQUEST) setStatus("Video failed: " + (err.message || err));
   } finally {
-    $("genBtn").disabled = false;
+    if (version === SAMPLE_REQUEST) $("genBtn").disabled = false;
   }
 }
-
-let FRAMES = null;      // last /api/frames payload
-let SECONDS = [];
-let SECOND_INDEX = 0;
-let CUR = 0;
-let CTX = {};           // params needed to fetch frame images
-let PLAY_TIMER = null;
-let FRAME_REQUEST = 0;
-
-function imgUrl(frameId) {
-  return "/api/frame?parquet=" + encodeURIComponent(CTX.parquet)
-       + "&data_folder=" + encodeURIComponent(CTX.data_folder || "")
-       + "&frame_side=" + CTX.frame_side
-       + "&index=" + CTX.index
-       + "&frame_id=" + frameId
-       + "&codec_config=" + encodeURIComponent(CTX.codec_config);
-}
-
-function renderFrames(data) {
-  $("framesSection").style.display = "block";
-  FRAMES = data;
-  stopSecondPlayback();
-  CUR = 0;
-  $("frameMeta").textContent =
-    `(model=${data.model_type}, codec=${data.codec_mode}, grid ${data.grid_hw.join("x")}, ${data.num_frames} codec-sampled frames across ${data.seconds.length} seconds)`;
-  $("keptLegend").textContent = data.codec_mode === "merge" ? "merged tile anchor" : "selected patch";
-  $("droppedLegend").textContent = data.codec_mode === "merge" ? "outside tile anchors (dimmed)" : "dropped patch (dimmed)";
-  SECONDS = data.seconds;
-  const select = $("secondSelect");
-  select.innerHTML = "";
-  SECONDS.forEach((second, i) => {
-    const option = document.createElement("option");
-    option.value = String(i);
-    option.textContent = `${second.second}–${second.second + 1}s · ${second.frame_indices.length} frames`;
-    select.appendChild(option);
-  });
-  $("secondJump").max = String(Math.max(0, SECONDS.length - 1));
-  showSecond(0);
-}
-
-function stopSecondPlayback() {
-  if (PLAY_TIMER !== null) clearInterval(PLAY_TIMER);
-  PLAY_TIMER = null;
-  $("playSecond").textContent = "▶ Play second";
-}
-
-function showSecond(index) {
-  if (!SECONDS.length || !Number.isFinite(index)) return;
-  stopSecondPlayback();
-  SECOND_INDEX = Math.max(0, Math.min(SECONDS.length - 1, Math.floor(index)));
-  CUR = 0;
-  $("secondSelect").value = String(SECOND_INDEX);
-  $("secondJump").value = String(SECOND_INDEX);
-  $("secondPrev").disabled = SECOND_INDEX === 0;
-  $("secondNext").disabled = SECOND_INDEX === SECONDS.length - 1;
-  const second = SECONDS[SECOND_INDEX];
-  const box = $("secondText");
-  box.innerHTML = "";
-  const summary = document.createElement("div");
-  summary.className = "muted";
-  summary.textContent = `${second.second}–${second.second + 1}s · V: ${second.frame_indices.length} codec-sampled frames · A: ${second.audio_tokens} tokens · T: ${second.decision}`;
+function renderSecond(time) {
+  if (!SECONDS.length) return;
+  const index = Math.min(SECONDS.length - 1, Math.max(0, Math.floor(time)));
+  if (DISPLAY_SECOND === index) return;
+  DISPLAY_SECOND = index;
+  const second = SECONDS[index], box = $("secondText");
+  box.replaceChildren();
+  const summary = document.createElement("div"); summary.className = "muted";
+  summary.textContent = `${second.second}–${second.second + 1}s · V: ${second.frame_indices.length} sampled frames · A: ${second.audio_tokens} tokens · T: ${second.decision}`;
   box.appendChild(summary);
-  for (const [role, text] of [["user", second.user_text], ["assistant", second.assistant_text]]) {
-    const message = document.createElement("div");
-    message.className = "msg " + role;
-    const meta = document.createElement("div");
-    meta.className = "meta";
-    meta.textContent = role + " text";
-    const body = document.createElement("div");
-    body.className = "body";
-    body.textContent = text || "(no text in this second)";
-    message.appendChild(meta);
-    message.appendChild(body);
-    box.appendChild(message);
+  const target = second.assistant_display;
+  const targetLabel = target ? `assistant training target · ${second.assistant_start}–${second.assistant_stop}s${index >= second.assistant_stop ? " · most recent response" : ""}` : "";
+  for (const [role, text, label] of [["user", second.user_text, "user text"], ["assistant", target, targetLabel]]) {
+    if (!text?.trim()) continue;
+    const message = document.createElement("div"); message.className = "msg " + role;
+    const meta = document.createElement("div"); meta.className = "meta"; meta.textContent = label;
+    const content = document.createElement("div"); content.className = "body"; content.textContent = text;
+    message.append(meta, content); box.appendChild(message);
   }
-  showFrame(0);
-}
-
-function showFrame(offset) {
-  const second = SECONDS[SECOND_INDEX];
-  if (!second) return;
-  const count = second.frame_indices.length;
-  CUR = Math.max(0, Math.min(count - 1, offset));
-  const scrub = $("scrub");
-  scrub.min = "0";
-  scrub.max = String(Math.max(0, count - 1));
-  scrub.value = String(CUR);
-  scrub.disabled = count < 2;
-  $("playSecond").disabled = count < 2;
-  $("framePrev").disabled = CUR === 0;
-  $("frameNext").disabled = CUR >= count - 1;
-  const canvas = $("mainFrame");
-  const request = ++FRAME_REQUEST;
-  canvas.getContext("2d").clearRect(0, 0, canvas.width, canvas.height);
-  canvas.style.display = count ? "block" : "none";
-  if (!count) {
-    $("frameInfo").textContent = `${second.second}–${second.second + 1}s · no codec-sampled frames`;
-    return;
-  }
-  const meta = FRAMES.frames[second.frame_indices[CUR]];
-  $("frameInfo").textContent =
-    `${second.second}–${second.second + 1}s · frame ${CUR + 1}/${count} · ${meta.sec}s · src#${meta.src_index} · ${meta.selected_count}/${FRAMES.grid_hw[0] * FRAMES.grid_hw[1]} ${FRAMES.codec_mode === "merge" ? "anchor patches" : "kept"}`;
-  const img = new Image();
-  img.onload = () => {
-    if (request !== FRAME_REQUEST) return;
-    canvas.width = img.width; canvas.height = img.height;
-    const ctx = canvas.getContext("2d");
-    ctx.drawImage(img, 0, 0);
-    const [gh, gw] = FRAMES.grid_hw;
-    if (gh && gw) {
-      const cw = img.width / gw, ch = img.height / gh;
-      const kept = new Set(meta.selected.map(([h, w]) => h * 10000 + w));
-      ctx.fillStyle = "rgba(0,0,0,0.55)";
-      for (let h = 0; h < gh; h++) {
-        for (let w = 0; w < gw; w++) {
-          if (!kept.has(h * 10000 + w)) ctx.fillRect(w * cw, h * ch, cw, ch);
-        }
-      }
-      ctx.strokeStyle = "rgba(34,197,94,0.9)";
-      ctx.lineWidth = 1;
-      for (const [h, w] of meta.selected) ctx.strokeRect(w * cw, h * ch, cw, ch);
-    }
-  };
-  img.onerror = () => {
-    if (request !== FRAME_REQUEST) return;
-    stopSecondPlayback();
-    $("frameInfo").textContent += " · Image load failed";
-  };
-  img.src = imgUrl(meta.src_index);
 }
 
 function renderTokens(data) {
@@ -1228,28 +1196,12 @@ function renderAudio(audio) {
 function escapeHtml(s) { return String(s).replace(/[&<>]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c])); }
 
 $("loadBtn").onclick = loadRows;
-$("genBtn").onclick = generateFrames;
+$("genBtn").onclick = () => generateFrames();
 $("prevBtn").onclick = () => { const i = Math.max(0, parseInt($("index").value || "0", 10) - 1); loadSample(i); };
 $("nextBtn").onclick = () => { const i = Math.min(TOTAL - 1, parseInt($("index").value || "0", 10) + 1); loadSample(i); };
-$("secondPrev").onclick = () => showSecond(SECOND_INDEX - 1);
-$("secondNext").onclick = () => showSecond(SECOND_INDEX + 1);
-$("secondSelect").onchange = (e) => showSecond(parseInt(e.target.value, 10));
-$("jumpBtn").onclick = () => showSecond(parseInt($("secondJump").value, 10));
-$("secondJump").onkeydown = (e) => { if (e.key === "Enter") $("jumpBtn").click(); };
-$("playSecond").onclick = () => {
-  const second = SECONDS[SECOND_INDEX];
-  if (!second || second.frame_indices.length < 2) return;
-  if (PLAY_TIMER !== null) { stopSecondPlayback(); return; }
-  showFrame(0);
-  $("playSecond").textContent = "⏸ Pause";
-  PLAY_TIMER = setInterval(() => {
-    if (CUR >= second.frame_indices.length - 1) { stopSecondPlayback(); return; }
-    showFrame(CUR + 1);
-  }, 250);
-};
-$("scrub").oninput = (e) => { if (FRAMES) { stopSecondPlayback(); showFrame(parseInt(e.target.value, 10)); } };
-$("framePrev").onclick = () => { if (FRAMES) { stopSecondPlayback(); showFrame(CUR - 1); } };
-$("frameNext").onclick = () => { if (FRAMES) { stopSecondPlayback(); showFrame(CUR + 1); } };
+$("previewVideo").ontimeupdate = () => renderSecond($("previewVideo").currentTime);
+$("codecConfig").oninput = invalidateVideo;
+$("dataFolder").onchange = () => { if (TOTAL) loadSample(parseInt($("index").value || "0", 10)); };
 $("rowSelect").onchange = (e) => { if (e.target.value !== "") loadSample(parseInt(e.target.value, 10)); };
 $("index").onchange = (e) => loadSample(parseInt(e.target.value || "0", 10));
 

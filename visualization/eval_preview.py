@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import json
 import sys
+from pathlib import Path
 
 import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 
 def main():
@@ -27,21 +30,10 @@ def main():
         request["source"], codec_config=request["codec"],
         **request["sampling"],
     )
-    regions = []
+    from visualization.preview_video import annotate_video, merge_regions, render_cache_video
+
     result = captured.get("result")
-    if result is not None and result.regions is not None:
-        h, w = result.summary["hb_wb"]
-        positions = result.src_patch_positions.reshape(-1, h, w, 3)
-        anchors = positions[:, ::2, ::2].reshape(-1, 3)
-        mapping = {}
-        for anchor, region in zip(anchors, result.src_region_indices):
-            if region >= 0:
-                mapping[int(region)] = anchor
-        ordinals = {int(frame): index for index, frame in enumerate(result.frame_ids)}
-        regions = [
-            [ordinals[int(mapping[index][0])], *mapping[index][1:], *box[1:]]
-            for index, box in enumerate(result.regions)
-        ]
+    regions = merge_regions(result, result.frame_ids) if result is not None else np.empty((0, 7), dtype=np.int64)
     from safetensors.numpy import save_file
 
     save_file({
@@ -52,6 +44,17 @@ def main():
         "source_grid_hw": np.asarray(video.source_grid_hw),
         "merge_regions": np.asarray(regions, dtype=np.int64).reshape(-1, 7),
     }, request["output"], metadata={"source_path": request["source"]})
+    if request.get("video_output"):
+        start = float(request["sampling"].get("start", 0.0))
+        stop = request["sampling"].get("end")
+        rendered = render_cache_video(request["output"], request["source"], request["video_output"],
+                                      mode=request["codec"].get("mode", "select"), start=start,
+                                      duration=float(stop) - start if stop is not None else None)
+        if request.get("annotation"):
+            annotated = str(Path(request["video_output"]).with_suffix(".answers.mp4"))
+            annotate_video(request["video_output"], annotated, request["annotation"], start=start)
+            rendered["video_path"] = annotated
+        print(json.dumps(rendered), flush=True)
 
 
 if __name__ == "__main__":

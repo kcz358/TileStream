@@ -71,7 +71,7 @@
     <input id="cacheRoot" class="wide" type="text" placeholder="Use each run's saved cache root">
     <span id="status" class="muted"></span>
   </div>
-  <div class="muted">Preview cached frames or generate them online using the selected run's configuration.</div>
+  <div class="muted">Select a sample, then click Generate video for each run to generate its comparison video online. Playback controls are synchronized across runs.</div>
 </header>
 <main>
   <section>
@@ -97,6 +97,7 @@
       <h2>Samples <span id="sampleCount" class="muted"></span></h2>
       <input id="search" type="search" placeholder="Search ID / question" style="width:100%">
       <label style="display:block;margin-top:8px"><input id="differences" type="checkbox"> Different outputs / scores only</label>
+      <label style="display:block;margin-top:8px"><input id="incorrect" type="checkbox"> Incorrect only (any selected run)</label>
       <div id="sampleList"></div>
     </section>
     <div>
@@ -118,7 +119,6 @@ let RUNS = [], ROWS = [], ACTIVE_KEY = null, CONTEXT = null, VERSION = 0;
 let MODELS = [], SELECTED_MODELS = [];
 const SELECTED_RUNS = new Map();
 let NEXT_COLUMN = 0;
-let TIMERS = new Set();
 async function api(path, body) {
   const response = await fetch(path, body ? {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)} : {});
   const data = await response.json();
@@ -127,9 +127,8 @@ async function api(path, body) {
 }
 function status(text, error = false) { $('status').textContent = text; $('status').className = error ? 'err' : 'muted'; }
 function stopPlayback() {
-  for (const timer of TIMERS) clearInterval(timer);
-  TIMERS.clear();
   for (const video of document.querySelectorAll('.preview video')) video.pause();
+  PLAYERS.clear();
 }
 function modelName(model) {
   return model.replace(/\/+$/, '').split('/').pop();
@@ -270,7 +269,7 @@ async function compare() {
 }
 function filteredRows() {
   const query = $('search').value.toLowerCase();
-  return ROWS.filter(row => (!$('differences').checked || row.different) && `${row.label} ${row.question}`.toLowerCase().includes(query));
+  return ROWS.filter(row => (!$('differences').checked || row.different) && (!$('incorrect').checked || row.incorrect) && `${row.label} ${row.question}`.toLowerCase().includes(query));
 }
 function renderList() {
   const rows = filteredRows(); $('sampleCount').textContent = `${rows.length}/${ROWS.length}`;
@@ -317,7 +316,7 @@ function addRounds(parent, view, preview) {
       node('div', 'Reference answer', 'muted'), node('pre', pretty(round.reference)),
       node('div', 'Saved model output', 'muted'), node('pre', pretty(round.response), 'answer'));
     if (round.clip && preview) {
-      const button = node('button', 'Preview this round');
+      const button = node('button', 'Select this round’s clip');
       button.onclick = () => preview(round.clip); event.appendChild(button);
     }
     events.appendChild(event);
@@ -362,142 +361,81 @@ async function selectSample(key) {
     status('Sample loaded');
   } catch (error) { if (version === VERSION) status(error.message,true); }
 }
+const PLAYERS = new Set();
+let SYNCING = false;
+function synchronize(player, event) {
+  if (SYNCING || (event === 'pause' && player.ended)) return;
+  SYNCING = true;
+  for (const other of PLAYERS) {
+    if (other === player || !other.isConnected) continue;
+    const target = Math.min(player.currentTime, other.duration || player.currentTime);
+    if ((event === 'seeked' || event === 'play') && Math.abs(other.currentTime - target) > 0.15) other.currentTime = target;
+    if (event === 'ratechange') other.playbackRate = player.playbackRate;
+    if (event === 'play' && other.paused) other.play().catch(() => {});
+    if (event === 'pause' && !other.paused) other.pause();
+  }
+  queueMicrotask(() => { SYNCING = false; });
+}
 function setupPreview(parent, media, version, doc, codec) {
-  const box = node('div',undefined,'preview'); box.appendChild(node('h2','Eval codec frames'));
-  const clipSelect = node('select'); clipSelect.setAttribute('aria-label','Video clip');
-  media.forEach((entry,i)=>{const opt=node('option',entry.source);opt.value=String(i);clipSelect.appendChild(opt);});
-  clipSelect.style.maxWidth='100%'; box.appendChild(clipSelect);
-  const merge = codec.mode === 'merge', blockSize = codec.block_size ?? 2;
-  const sourceControls=node('div',undefined,'controls'),modeSelect=node('select'),generate=node('button','Load frames');
-  for(const [value,label] of [['cache','Read codec cache'],['online','Generate online from run config'],['video','Play original video']]){
-    const option=node('option',label);option.value=value;modeSelect.appendChild(option);
+  const box = node('div', undefined, 'preview');
+  box.appendChild(node('h2', 'Original / ' + (codec.mode === 'merge' ? 'merge upsampled' : 'select patches')));
+  const clips = node('select'); clips.setAttribute('aria-label', 'Video clip');
+  media.forEach((entry, index) => { const option = node('option', entry.source); option.value = String(index); clips.appendChild(option); });
+  clips.style.maxWidth = '100%';
+  const generate = node('button', 'Generate video');
+  const controls = node('div', undefined, 'controls'); controls.append(clips, generate);
+  const info = node('div', '', 'muted');
+  const video = node('video'); video.controls = true; video.muted = true; video.playsInline = true;
+  video.preload = 'auto'; video.hidden = true;
+  const download = node('a', 'Download video'); download.hidden = true;
+  box.append(controls, info, video, download); parent.appendChild(box);
+  PLAYERS.add(video);
+  for (const event of ['play', 'pause', 'seeked', 'ratechange']) video.addEventListener(event, () => synchronize(video, event));
+  let request = 0;
+  function resetClip() {
+    ++request;
+    video.pause(); video.hidden = true; download.hidden = true;
+    video.removeAttribute('src'); video.load(); video.onloadedmetadata = null;
+    generate.disabled = false;
+    info.textContent = 'Click Generate video to prepare the selected clip.';
   }
-  modeSelect.setAttribute('aria-label','Frame source');sourceControls.append(modeSelect,generate);box.appendChild(sourceControls);
-  box.appendChild(node('div',merge ? 'Codec tiles at source anchors · pooled tiles upsampled to their regions · original RGB at the same timestamps.' : 'Codec patches and original RGB at the same timestamps.','muted'));
-  const cacheStats = node('div', '', 'muted'); box.appendChild(cacheStats);
-  const controls=node('div',undefined,'controls'),prev=node('button','← Second'),next=node('button','Second →'),select=node('select'),jump=node('input'),go=node('button','Go');
-  select.setAttribute('aria-label','Preview second'); jump.type='number';jump.min='0';jump.step='1';jump.className='number';jump.setAttribute('aria-label','Jump to second');
-  controls.append(prev,select,next,jump,go);box.appendChild(controls);
-  const info=node('div','','muted'),views=node('div',undefined,'frame-views'),scrub=node('input'),play=node('button','▶ Play second');scrub.type='range';scrub.min='0';scrub.setAttribute('aria-label','Frame in second');
-  const variants=merge ? [['codec','Codec tiles'],['upsample','Pooled tiles → upsampled RGB'],['original','Original RGB']] : [['codec','Codec patches'],['original','Original RGB']];
-  const canvases=new Map(),sprites=new Map(),viewStatus=new Map();
-  for(const [variant,label] of variants){
-    const view=node('div'),canvas=node('canvas'),message=node('div','','muted');
-    view.append(node('div',label,'muted'),canvas,message);views.appendChild(view);
-    canvases.set(variant,canvas);viewStatus.set(variant,message);
-  }
-  box.append(info,views,scrub,play);parent.appendChild(box);
-  const video=node('video');video.controls=true;video.preload='metadata';video.hidden=true;box.appendChild(video);
-  let metadata,sec=0,frames=[],offset=0,request=0,timer=null,path='',availableSeconds=[];
-  function stop(){if(timer!==null){clearInterval(timer);TIMERS.delete(timer);}timer=null;play.textContent='▶ Play second';}
-  function draw(index){
-    offset=Math.max(0,Math.min(frames.length-1,index));scrub.value=String(offset);
-    if(!frames.length)return;
-    const frame=frames[offset], [h,w]=frame.grid_hw;
-    info.textContent=`${sec}–${sec+1}s · ${frames.length} frames · frame ${offset+1}/${frames.length} · ${frame.pts.toFixed(3)}s · ${frame.patches}/${h*w} ${merge ? 'anchor' : 'selected'} patches · ${frame.patches/(blockSize*blockSize)} video tokens`;
-    for(const [variant,sprite] of sprites){
-      const canvas=canvases.get(variant),height=sprite.height/frames.length;canvas.width=sprite.width;canvas.height=height;
-      canvas.getContext('2d').drawImage(sprite,0,offset*height,sprite.width,height,0,0,sprite.width,height);
+  async function loadClip() {
+    const current = ++request, entry = media[Number(clips.value)];
+    video.pause(); video.hidden = true; download.hidden = true;
+    generate.disabled = true;
+    info.textContent = 'Generating video online using this run’s codec configuration…';
+    try {
+      const data = await api('/api/eval/prepare-video', {media: entry});
+      if (version !== VERSION || current !== request) return;
+      const url = '/api/eval/video?path=' + encodeURIComponent(data.video_path);
+      video.src = url; video.hidden = false;
+      download.href = url; download.download = 'codec-comparison.mp4'; download.hidden = false;
+      info.textContent = `${data.num_frames} sampled frames · ${data.num_patches} patches · ${data.duration.toFixed(2)}s · original left / processed right`;
+      video.onloadedmetadata = () => {
+        if (version !== VERSION || current !== request) return;
+        const leader = [...PLAYERS].find(other => other !== video && other.isConnected && !other.paused);
+        if (leader) { video.currentTime = Math.min(leader.currentTime, video.duration); video.playbackRate = leader.playbackRate; }
+        video.play().catch(() => {});
+      };
+    } catch (error) {
+      if (version === VERSION && current === request) info.textContent = error.message;
+    } finally {
+      if (current === request) generate.disabled = false;
     }
   }
-  async function showSecond(value, frameOffset=0){
-    if(!metadata || version!==VERSION || !Number.isFinite(value))return;
-    if(!availableSeconds.length)return;
-    stop();
-    const requested=Math.floor(value);
-    sec=availableSeconds.reduce((nearest,second)=>Math.abs(second-requested)<Math.abs(nearest-requested) ? second : nearest,availableSeconds[0]);
-    select.value=String(sec);jump.value=String(sec);
-    frames=metadata.seconds[sec].frames;sprites.clear();const current=++request;
-    prev.disabled=sec===availableSeconds[0];next.disabled=sec===availableSeconds.at(-1);scrub.max=String(Math.max(0,frames.length-1));scrub.disabled=frames.length<2;play.disabled=true;
-    for(const [variant,canvas] of canvases){
-      canvas.hidden=!frames.length || (variant!=='codec'&&!metadata.frames_loaded);
-      canvas.getContext('2d').clearRect(0,0,canvas.width,canvas.height);
-      viewStatus.get(variant).textContent=variant!=='codec'&&!metadata.frames_loaded ? 'Click Load frames to generate.' : '';
-    }
-    if(!frames.length){info.textContent=`${sec}–${sec+1}s · no cached frames`;return;}
-    draw(frameOffset);info.textContent+=' · loading…';
-    for(const [variant] of variants){
-      if(variant!=='codec'&&!metadata.frames_loaded)continue;
-      const img=new Image(),message=viewStatus.get(variant);message.textContent='Loading…';
-      if(variant==='upsample' && metadata.regions_error){message.textContent=metadata.regions_error;canvases.get(variant).hidden=true;continue;}
-      img.onload=()=>{if(current!==request || version!==VERSION)return;sprites.set(variant,img);message.textContent='';draw(offset);play.disabled=frames.length<2;};
-      img.onerror=()=>{if(current===request && version===VERSION)message.textContent='Preview unavailable';};
-      const params=new URLSearchParams({path,second:sec,variant,source:metadata.source});
-      if(metadata.regions_path)params.set('regions_path',metadata.regions_path);
-      img.src='/api/eval/preview?'+params;
-    }
-  }
-  function setMetadata(data, initial, frameOffset=0){
-    metadata=data;path=data.path;
-    cacheStats.textContent=`${data.mode==='online' ? 'Online' : 'Cache'} · ${data.num_frames} frames · ${data.num_patches} patches · ${data.num_patches/(blockSize*blockSize)} video tokens · patch size ${data.patch_size}`;
-    const windows=data.seconds.filter(window=>window.frames.length);
-    availableSeconds=windows.map(window=>window.second);
-    select.replaceChildren(...windows.map(window=>{const opt=node('option',`${window.second}–${window.second+1}s · ${window.frames.length} frames`);opt.value=String(window.second);return opt;}));
-    if(!windows.length){info.textContent='Cache contains no video frames.';return;}
-    jump.min=String(availableSeconds[0]);jump.max=String(availableSeconds.at(-1));
-    if(initial===undefined){
-      initial=doc.time_stamp ? String(doc.time_stamp).split(':').reduce((total,part)=>total*60+Number(part),0) : CONTEXT.task.startsWith('ovo_') ? availableSeconds.at(-1) : availableSeconds[0];
-    }
-    showSecond(initial,frameOffset);
-  }
-  async function loadCache(){
-    const entry=media[Number(clipSelect.value)],current=++request;
-    info.textContent='Reading codec cache…';
-    try{
-      const data=await api('/api/eval/cache?path='+encodeURIComponent(entry.path));
-      if(current!==request || version!==VERSION)return;
-      setMetadata({...data,path:entry.path,source:entry.source,mode:'cache',frames_loaded:false});
-    }catch(error){if(current===request && version===VERSION)info.textContent=error.message;}
-  }
-  async function loadClip(){
-    stop();const current=++request,entry=media[Number(clipSelect.value)],mode=modeSelect.value;
-    const previousSecond=metadata ? sec : undefined,previousOffset=offset;
-    const matches=()=>version===VERSION && media[Number(clipSelect.value)]===entry && modeSelect.value===mode;
-    info.textContent=mode==='online' ? 'Generating with run config…' : 'Generating RGB views from cached codec…';
-    generate.disabled=true;
-    try{
-      const data=await api('/api/eval/prepare',{media:entry,mode});
-      if(current!==request || !matches())return;
-      setMetadata({...data,frames_loaded:true},previousSecond,previousOffset);
-    }catch(error){if(current===request && matches())info.textContent=error.message;}
-    finally{if(matches())generate.disabled=false;}
-  }
-  prev.onclick=()=>showSecond(availableSeconds[availableSeconds.indexOf(sec)-1]);next.onclick=()=>showSecond(availableSeconds[availableSeconds.indexOf(sec)+1]);select.onchange=()=>showSecond(Number(select.value));go.onclick=()=>showSecond(parseInt(jump.value,10));
-  jump.onkeydown=e=>{if(e.key==='Enter')go.click();};scrub.oninput=()=>{stop();draw(Number(scrub.value));};
-  play.onclick=()=>{if(timer!==null){stop();return;}draw(0);play.textContent='⏸ Pause';timer=setInterval(()=>{if(offset>=frames.length-1){stop();return;}draw(offset+1);},250);TIMERS.add(timer);};
-  function resetPreview(){
-    const entry=media[Number(clipSelect.value)];
-    video.pause();video.removeAttribute('src');video.load();
-    const playingVideo=modeSelect.value==='video';
-    video.hidden=!playingVideo;generate.hidden=playingVideo;
-    for(const el of [controls,info,views,scrub,play,cacheStats])el.hidden=playingVideo;
-    stop();metadata=null;availableSeconds=[];++request;generate.disabled=!entry.source_available;
-    info.textContent='Click Load frames to generate using this run’s configuration.';
-    cacheStats.textContent='';select.replaceChildren();prev.disabled=true;next.disabled=true;scrub.disabled=true;play.disabled=true;
-    for(const [variant,canvas] of canvases){canvas.hidden=true;viewStatus.get(variant).textContent='';}
-    if(playingVideo){video.src='/api/eval/video?path='+encodeURIComponent(entry.source);return;}
-    if(modeSelect.value==='cache'&&entry.path)loadCache();
-  }
-  function chooseClip(){
-    const entry=media[Number(clipSelect.value)];
-    modeSelect.options[0].disabled=!entry.path;modeSelect.options[1].disabled=!entry.source_available;
-    modeSelect.options[2].disabled=!entry.source_available;
-    modeSelect.value=entry.path ? 'cache' : 'online';
-    resetPreview();
-  }
-  generate.onclick=loadClip;modeSelect.onchange=resetPreview;
-  clipSelect.onchange=chooseClip;chooseClip();
+  clips.onchange = resetClip; generate.onclick = loadClip;
+  resetClip();
   return filename => {
     const index = media.findIndex(entry => entry.source.split('/').pop() === filename);
     if (index < 0) { info.textContent = `No clip for ${filename}`; return; }
-    clipSelect.value = String(index); chooseClip(); box.scrollIntoView({block:'nearest'});
+    clips.value = String(index); resetClip(); box.scrollIntoView({block: 'nearest'});
   };
 }
 $('loadRuns').onclick=loadRuns;$('compare').onclick=compare;
 $('model').onchange=()=>{if(!$('model').value)return;SELECTED_MODELS.push({id:++NEXT_COLUMN,model:$('model').value});clearComparison();renderModels();updateTasks();};
 $('task').onchange=()=>{clearComparison();updateRunChoices();};
 $('resultsRoot').onkeydown=e=>{if(e.key==='Enter')loadRuns();};
-$('search').oninput=renderList;$('differences').onchange=renderList;
+$('search').oninput=renderList;$('differences').onchange=renderList;$('incorrect').onchange=renderList;
 </script>
 </body>
 </html>
