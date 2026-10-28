@@ -1,0 +1,9 @@
+# @package eval_config.backend
+defaults:
+  - qwen_vllm
+  - _self_
+
+name: mage_transformers
+model: /frankweiliu/kckczhang/checkpoints/Mage-VL
+max_model_len: 131072
+attn_implementation: sdpa

@@ -18,6 +18,21 @@ with a 128-token answer budget. These options remain backend Hydra overrides.
 vLLM receives pre-sampled frames with resizing and frame sampling disabled.
 Its video processor retains native temporal patching and timestamp handling.
 
+Use `backend=joyai_vllm` for JoyAI-VL-Interaction and
+`backend=mage_transformers` for Mage-VL. Both retain Qwen's 256-frame full
+sampling, pixel budget, task prompts, and generation settings. JoyAI uses
+native Qwen3-VL inference in vLLM with bfloat16 weights. Mage uses the
+checkpoint's Transformers frame processor and model, preserving source frame
+indices and timestamps while disabling additional resizing. Mage's context
+limit is 131072 because it encodes each frame without temporal pairing.
+
+```bash
+VLLM_WORKER_MULTIPROC_METHOD=spawn NPROC=8 BATCH=1 scripts/eval/run_dp.sh \
+  /frankweiliu/kckczhang/checkpoints/JoyAI-VL-Interaction ovobench backend=joyai_vllm
+NPROC=8 BATCH=1 scripts/eval/run_dp.sh \
+  /frankweiliu/kckczhang/checkpoints/Mage-VL ovobench backend=mage_transformers
+```
+
 This runner launches independent dataset shards, pins each shard to its own GPU
 group, and aggregates their sample JSONL files without rerunning inference.
 

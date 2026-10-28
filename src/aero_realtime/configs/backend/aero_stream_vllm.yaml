@@ -10,7 +10,7 @@ enforce_eager: false
 engine_kwargs:
   async_scheduling: false
 limit_mm_per_prompt: 4096
-temperature: 0.7
+temperature: 0.0
 top_k: 50
 top_p: 0.95
 # Root of the offline codec cache. Videos are read from

@@ -58,6 +58,14 @@ def _build_model(config: dict[str, Any]):
             "max_tokens": config.get("max_tokens", 128),
             "enable_thinking": config.get("enable_thinking", False),
         }
+    elif name == "mage_transformers":
+        from aero_realtime.eval.models.mage_transformers import MageTransformersModel
+
+        model_class = MageTransformersModel
+        extra = {
+            "max_tokens": config.get("max_tokens", 128),
+            "attn_implementation": config.get("attn_implementation", "sdpa"),
+        }
     elif name != "aero_stream_vllm":
         raise ValueError(f"unknown evaluation backend: {name}")
     return model_class(

@@ -31,7 +31,7 @@ def resolve_output_dir(config: dict[str, Any], model_name: str) -> str:
     base = Path(output.get("dir", "results"))
     if not model_name:
         return str(base)
-    directory = base / sanitize_model_name(model_name)
+    directory = base / sanitize_model_name(output.get("model_name") or model_name)
     group = output.get("group")
     if group:
         directory = directory / str(group)
