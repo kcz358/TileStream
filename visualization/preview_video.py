@@ -32,25 +32,26 @@ def codec_frame(patches, positions, grid, regions=None):
         patches = patches[:, 0]
     size = patches.shape[-1]
     height, width = (int(n) * size for n in grid)
+    if regions is None:
+        tiles = np.full((int(grid[0]), int(grid[1]), size, size, 3), 20, dtype=np.uint8)
+        cells = np.asarray(positions, dtype=np.int64).reshape(-1, 3)
+        tiles[cells[:, 1], cells[:, 2]] = patches.transpose(0, 2, 3, 1)
+        return Image.fromarray(tiles.transpose(0, 2, 1, 3, 4).reshape(height, width, 3))
     canvas = Image.new("RGB", (width, height), (20, 20, 20))
     patch_map = {(int(row), int(col)): patch.transpose(1, 2, 0) for patch, (_, row, col) in zip(patches, positions)}
-    if regions is None:
-        for (row, col), patch in patch_map.items():
-            canvas.paste(Image.fromarray(patch), (col * size, row * size))
-    else:
-        for _, row, col, y, x, h, w in regions:
-            tile = np.concatenate([
-                np.concatenate([patch_map[(int(row) + dh, int(col) + dw)] for dw in range(2)], axis=1)
-                for dh in range(2)
-            ], axis=0)
-            canvas.paste(Image.fromarray(tile).resize((int(w), int(h)), Image.Resampling.BILINEAR), (int(x), int(y)))
+    for _, row, col, y, x, h, w in regions:
+        tile = np.concatenate([
+            np.concatenate([patch_map[(int(row) + dh, int(col) + dw)] for dw in range(2)], axis=1)
+            for dh in range(2)
+        ], axis=0)
+        canvas.paste(Image.fromarray(tile).resize((int(w), int(h)), Image.Resampling.BILINEAR), (int(x), int(y)))
     return canvas
 
 
 def render_video(source, patches, positions, pts, counts, grids, output, *,
                  mode, regions=None, start=0.0, duration=None, relative_pts=False,
-                 waveform=None, side=512):
-    from visualization.eval_results import _original_frames
+                 waveform=None, side=512, annotation=None, annotation_start=None):
+    from visualization.eval_results import _iter_original_frames
 
     if not len(pts):
         raise ValueError("Codec produced no sampled frames")
@@ -63,12 +64,13 @@ def render_video(source, patches, positions, pts, counts, grids, output, *,
     duration = max(float(duration), float(timeline[-1]) + 0.001)
     offsets = np.concatenate(([0], np.cumsum(counts)))
     sizes = [(int(w) * patches.shape[-1], int(h) * patches.shape[-1]) for h, w in grids]
-    originals = _original_frames(source, source_pts, sizes)
+    originals = _iter_original_frames(source, source_pts, sizes)
     if mode == "merge" and (regions is None or not len(regions)):
         raise ValueError("Merge regions are required to reconstruct pooled frames")
     with tempfile.TemporaryDirectory(prefix="aero-viz-frames-") as temporary:
         directory = Path(temporary)
         entries = []
+        annotation_frames = None
         for index, original in enumerate(originals):
             selected_regions = regions[regions[:, 0] == index] if mode == "merge" else None
             processed = codec_frame(patches[offsets[index]:offsets[index + 1]],
@@ -87,13 +89,27 @@ def render_video(source, patches, positions, pts, counts, grids, output, *,
             draw.text((width + 8, 6), label, fill="white")
             draw.text((8, 25), f"Source {source_pts[index]:.3f}s | frame {index + 1}/{len(pts)}", fill="#b7c0cd")
             draw.text((width + 8, 25), f"{int(counts[index])} patches", fill="#b7c0cd")
-            name = f"frame_{index:06d}.jpg"
-            image.save(directory / name, quality=92)
             timestamp = 0.0 if index == 0 else max(0.0, float(timeline[index]))
             stop = max(timestamp + 0.001, float(timeline[index + 1])) if index + 1 < len(pts) else duration
-            hold = stop - timestamp - (0.001 if index + 1 == len(pts) else 0.0)
-            entries.extend([f"file {name}", "option framerate 1000", f"duration {max(0.001, hold):.6f}"])
-        entries.extend([f"file frame_{len(pts) - 1:06d}.jpg", "option framerate 1000"])
+            if annotation and annotation_frames is None:
+                annotation_frames = _annotation_frames(annotation, image.width, image.height, duration, directory,
+                    start=start if annotation_start is None else annotation_start)
+            changes = [timestamp]
+            if annotation_frames:
+                changes.extend(time for time, _ in annotation_frames if timestamp < time < stop)
+            for event_index, time in enumerate(changes):
+                rendered = image
+                if annotation_frames:
+                    footer = next(footer for event_time, footer in reversed(annotation_frames) if event_time <= time)
+                    rendered = Image.new("RGB", (image.width, image.height + footer.height), (20, 22, 26))
+                    rendered.paste(image, (0, 0))
+                    rendered.paste(footer, (0, image.height))
+                name = f"frame_{index:06d}_{event_index:04d}.png"
+                rendered.save(directory / name, compress_level=1)
+                end = changes[event_index + 1] if event_index + 1 < len(changes) else stop
+                hold = end - time - (0.001 if index + 1 == len(pts) and event_index + 1 == len(changes) else 0.0)
+                entries.extend([f"file {name}", "option framerate 1000", f"duration {max(0.001, hold):.6f}"])
+        entries.extend([f"file {name}", "option framerate 1000"])
         concat = directory / "frames.txt"
         concat.write_text("\n".join(entries) + "\n")
         command = ["ffmpeg", "-nostdin", "-n", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", str(concat)]
@@ -106,10 +122,11 @@ def render_video(source, patches, positions, pts, counts, grids, output, *,
             command.extend(["-i", str(audio)])
         else:
             command.extend(["-ss", str(start), "-i", source])
+        if annotation_frames:
+            command.extend(["-vf", f"ass={directory / 'answers.ass'}"])
         command.extend(["-map", "0:v:0", "-map", "1:a:0?", "-t", str(duration),
-                        "-vf", f"fps=30,tpad=stop_mode=clone:stop_duration={duration}",
                         "-c:v", "libx264", "-preset", "fast", "-crf", "20", "-threads", "2",
-                        "-fps_mode", "vfr", "-pix_fmt", "yuv420p", "-c:a", "aac",
+                        "-fps_mode", "vfr", "-enc_time_base", "1:1000", "-pix_fmt", "yuv420p", "-c:a", "aac",
                         "-movflags", "+faststart", str(output)])
         process = subprocess.run(command, capture_output=True, text=True)
         if process.returncode:
@@ -118,24 +135,21 @@ def render_video(source, patches, positions, pts, counts, grids, output, *,
             "num_patches": int(sum(counts)), "codec_mode": mode}
 
 
-def render_cache_video(path, source, output, *, mode, start=0.0, duration=None):
+def render_cache_video(path, source, output, *, mode, start=0.0, duration=None, annotation=None, regions_path=None):
     from safetensors import safe_open
     with safe_open(path, framework="np") as handle:
         values = {key: handle.get_tensor(key) for key in
                   ("patches", "patch_positions", "frame_pts", "frame_patch_counts", "source_grid_hw")}
         regions = handle.get_tensor("merge_regions") if "merge_regions" in handle.keys() else None
+    if regions_path and regions_path != path:
+        with safe_open(regions_path, framework="np") as handle:
+            regions = handle.get_tensor("merge_regions")
     return render_video(source, values["patches"], values["patch_positions"],
                         values["frame_pts"], values["frame_patch_counts"], values["source_grid_hw"],
-                        output, mode=mode, regions=regions, start=start, duration=duration)
+                        output, mode=mode, regions=regions, start=start, duration=duration, annotation=annotation)
 
 
-def annotate_video(source, output, annotation, *, start=0.0):
-    probe = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration:stream=width,height,codec_type",
-                            "-of", "json", str(source)], capture_output=True, text=True, check=True)
-    metadata = json.loads(probe.stdout)
-    stream = next(s for s in metadata["streams"] if s["codec_type"] == "video")
-    width, height = stream["width"], stream["height"]
-    duration = float(metadata["format"]["duration"])
+def _annotation_frames(annotation, width, height, duration, directory, *, start=0.0):
     states = [(0.0, {key: annotation.get(key) for key in ("question", "reference", "response")})]
     events = sorted(annotation.get("events", []), key=lambda event: event["time"])
     if events:
@@ -177,23 +191,17 @@ def annotate_video(source, output, annotation, *, start=0.0):
         centiseconds = round(seconds * 100)
         return f"{centiseconds // 360000}:{centiseconds // 6000 % 60:02}:{centiseconds // 100 % 60:02}.{centiseconds % 100:02}"
 
-    with tempfile.TemporaryDirectory(prefix="aero-viz-answers-") as temporary:
-        directory = Path(temporary)
-        script = ["[Script Info]", "ScriptType: v4.00+", f"PlayResX: {width}", f"PlayResY: {height + footer}",
-                  "WrapStyle: 2", "[V4+ Styles]",
-                  "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
-                  "Style: Default,DejaVu Sans,18,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,7,12,12,12,1",
-                  "[Events]", "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"]
-        for index, (time, state) in enumerate(states):
-            stop = states[index + 1][0] if index + 1 < len(states) else duration
-            text = r"\N".join(line.replace("\\", "＼").replace("{", "｛").replace("}", "｝") for line in lines(state))
-            script.append(f"Dialogue: 0,{stamp(time)},{stamp(stop)},Default,,0,0,0,,{{\\pos(12,{height + 12})}}{text}")
-        (directory / "answers.ass").write_text("\n".join(script), encoding="utf-8")
-        process = subprocess.run(["ffmpeg", "-nostdin", "-n", "-loglevel", "error", "-i", str(Path(source).resolve()),
-                                  "-vf", f"fps=30,pad=iw:ih+{footer}:0:0:color=0x14161a,ass=answers.ass",
-                                  "-c:v", "libx264", "-preset", "fast", "-crf", "20", "-threads", "2",
-                                  "-fps_mode", "vfr", "-enc_time_base", "1:1000", "-t", str(duration),
-                                  "-c:a", "copy", "-movflags", "+faststart", str(Path(output).resolve())],
-                                 cwd=directory, capture_output=True, text=True)
-        if process.returncode:
-            raise RuntimeError(process.stderr[-4000:])
+    script = ["[Script Info]", "ScriptType: v4.00+", f"PlayResX: {width}", f"PlayResY: {height + footer}",
+              "WrapStyle: 2", "[V4+ Styles]",
+              "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
+              "Style: Default,DejaVu Sans,18,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,7,12,12,12,1",
+              "[Events]", "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"]
+    frames = []
+    image = Image.new("RGB", (width, footer), (20, 22, 26))
+    for index, (time, state) in enumerate(states):
+        stop = states[index + 1][0] if index + 1 < len(states) else duration
+        text = r"\N".join(line.replace("\\", "＼").replace("{", "｛").replace("}", "｝") for line in lines(state))
+        script.append(f"Dialogue: 0,{stamp(time)},{stamp(stop)},Default,,0,0,0,,{{\\pos(12,{height + 12})}}{text}")
+        frames.append((round(round(time * 100) / 100, 3), image))
+    (directory / "answers.ass").write_text("\n".join(script), encoding="utf-8")
+    return frames

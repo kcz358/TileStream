@@ -25,6 +25,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
@@ -570,6 +571,7 @@ def _build_frames_response(body: dict) -> dict:
     frame_side = int(body.get("frame_side") or 512)
     codec_config = _parse_codec_config(body.get("codec_config"))
 
+    started = time.perf_counter()
     row = _row(parquet, index)
     proc, sparse, waveform, sample, abs_url = _build_sample(
         row, data_folder, model_type, processor_name, codec_config
@@ -591,21 +593,21 @@ def _build_frames_response(body: dict) -> dict:
     from pathlib import Path
     from uuid import uuid4
     from aero_realtime.dataset.aero_realtime_stream.iterable import _messages, _video_request
-    from visualization.preview_video import annotate_video, render_video
+    from visualization.preview_video import render_video
 
     messages, _ = _messages(row)
     _, clip_start, _ = _video_request(messages, row.get("duration"))
     seconds = _seconds_payload(proc, sample, sparse)
     annotation = _training_annotation(seconds)
+    prepare_seconds = time.perf_counter() - started
+    started = time.perf_counter()
     video = render_video(abs_url, sparse.patches.numpy(), sparse.patch_positions.numpy(),
                          sparse.frame_pts, sparse.frame_patch_counts, sparse.frame_grid_hw,
                          Path(_VIDEO_DIRECTORY.name) / f"{uuid4().hex}.mp4",
                          mode=codec_config.get("mode", "select"), regions=sparse.preview_regions,
                          start=clip_start, duration=max(len(waveform) / 16000, len(seconds)), relative_pts=True,
-                         waveform=waveform)
-    annotated = Path(_VIDEO_DIRECTORY.name) / f"{uuid4().hex}.mp4"
-    annotate_video(video["video_path"], annotated, annotation)
-    video["video_path"] = str(annotated)
+                         waveform=waveform, side=frame_side, annotation=annotation, annotation_start=0.0)
+    video["timings"] = {"prepare": prepare_seconds, "video": time.perf_counter() - started}
 
     return {
         **video,

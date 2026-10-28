@@ -30,7 +30,7 @@ def main():
         request["source"], codec_config=request["codec"],
         **request["sampling"],
     )
-    from visualization.preview_video import annotate_video, merge_regions, render_cache_video
+    from visualization.preview_video import merge_regions, render_cache_video
 
     result = captured.get("result")
     regions = merge_regions(result, result.frame_ids) if result is not None else np.empty((0, 7), dtype=np.int64)
@@ -49,11 +49,8 @@ def main():
         stop = request["sampling"].get("end")
         rendered = render_cache_video(request["output"], request["source"], request["video_output"],
                                       mode=request["codec"].get("mode", "select"), start=start,
-                                      duration=float(stop) - start if stop is not None else None)
-        if request.get("annotation"):
-            annotated = str(Path(request["video_output"]).with_suffix(".answers.mp4"))
-            annotate_video(request["video_output"], annotated, request["annotation"], start=start)
-            rendered["video_path"] = annotated
+                                      duration=float(stop) - start if stop is not None else None,
+                                      annotation=request.get("annotation"))
         print(json.dumps(rendered), flush=True)
 
 

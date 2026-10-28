@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import argparse
+import gzip
+import hashlib
 import json
 import math
 import random
@@ -87,28 +89,52 @@ def generate_templates(args):
 
 def build_row(video, template, args):
     video_path = video["video_path"]
-    source = args.asr_dir / "json" / (Path(video_path).stem + ".json")
-    record = json.loads(source.read_text(encoding="utf-8"))
-    if record["video_path"] != video_path or record["overlap_ms"] != 40:
+    key = hashlib.sha256(video_path.encode()).hexdigest()
+    source = args.asr_dir / "transcripts" / key[:2] / f"{key}.json.gz"
+    with gzip.open(source, "rt", encoding="utf-8") as f:
+        record = json.load(f)
+    if record["video_path"] != video_path or record.get("pipeline") != "asr_then_forced_alignment":
         raise ValueError(f"Unexpected ASR source: {source}")
     duration = float(record["duration"])
-    if len(record["chunks"]) != math.ceil(duration):
+    chunk_seconds = record["chunk_seconds"]
+    if not math.isfinite(duration) or duration <= 0 or not 2 <= chunk_seconds <= 180:
+        raise ValueError(f"Invalid ASR duration or chunk size: {source}")
+    if len(record["chunks"]) != math.ceil(duration / chunk_seconds):
         raise ValueError(f"Incomplete ASR chunks: {source}")
+    transcripts = [[] for _ in range(math.ceil(duration))]
+    previous_end = 0.0
+    for index, chunk in enumerate(record["chunks"]):
+        start = float(index * chunk_seconds)
+        end = min(start + chunk_seconds, duration)
+        if chunk["start"] != start or chunk["end"] != end:
+            raise ValueError(f"Unexpected ASR chunk timing: {source}, chunk={index}")
+        words = chunk["words"]
+        if "".join(word["text"] for word in words) != chunk["transcript"]:
+            raise ValueError(f"ASR transcript differs from aligned words: {source}, chunk={index}")
+        for word in words:
+            word_start, word_end = float(word["start"]), float(word["end"])
+            if (not math.isfinite(word_start) or not math.isfinite(word_end)
+                    or not start <= word_start <= word_end <= end or word_end < previous_end):
+                raise ValueError(f"Invalid aligned word timing: {source}")
+            second = max(0, min(math.ceil(word_end) - 1, len(transcripts) - 1))
+            transcripts[second].append(word["text"])
+            previous_end = word_end
     messages = [
         {"role": "system", "time": None, "content": [{"type": "text", "text": "You are a helpful assistant."}]},
         {"role": "user", "time": None, "content": [{"type": "video_url", "video_url": {"url": video_path}}]},
         {"role": "user", "time": 0.0, "content": [{"type": "text", "text": template}]},
     ]
-    for second, chunk in enumerate(record["chunks"]):
+    for second, parts in enumerate(transcripts):
         end = min(second + 1, duration)
-        if chunk["second"] != second or chunk["end"] != end:
-            raise ValueError(f"Unexpected chunk timing: {source}, second={second}")
         messages.append({
             "role": "assistant", "time": float(end),
-            "content": [{"type": "text", "text": chunk["transcript"]}],
+            "content": [{"type": "text", "text": "".join(parts).strip()}],
         })
+    row_id = Path(video_path).stem + "-asr"
+    if getattr(args, "id_prefix", None):
+        row_id = f"{args.id_prefix}-{key[:24]}-asr"
     return {
-        "id": Path(video_path).stem + "-asr",
+        "id": row_id,
         "realtime": True,
         "duration": duration,
         "user_audio": None,
@@ -122,6 +148,7 @@ def main():
     parser.add_argument("--asr-dir", type=Path, required=True)
     parser.add_argument("--templates", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--id-prefix", help="Prefix path-derived IDs when combining video sources")
     parser.add_argument("--polaris-url", default="http://10.16.11.132:5000/ms-6j5t855z")
     parser.add_argument("--server-name", default="Qwen3.6-27B")
     parser.add_argument("--api-key", default="your-api-key-here")

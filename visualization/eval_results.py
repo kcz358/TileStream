@@ -13,6 +13,7 @@ import struct
 import subprocess
 import tempfile
 import threading
+import time
 from pathlib import Path
 
 _SAMPLES = {}
@@ -20,6 +21,7 @@ _CACHE_INDEX = {}
 _PREVIEWS = {}
 _GENERATED = {}
 _VIDEOS = {}
+_VIDEO_LOCKS = {}
 _GENERATE_LOCK = threading.Lock()
 _GENERATED_DIRECTORY = tempfile.TemporaryDirectory(prefix="aero-eval-preview-")
 _LOCK = threading.Lock()
@@ -603,45 +605,88 @@ def prepare_preview(body):
 
 
 def prepare_video(body):
+    from safetensors import safe_open
+    from visualization.preview_video import render_cache_video
+
     entry = body["media"]
     source = Path(entry["source"])
     stat = source.stat()
-    key = hashlib.sha256(json.dumps([2, str(source), stat.st_mtime_ns, stat.st_size,
+    key = hashlib.sha256(json.dumps([3, str(source), stat.st_mtime_ns, stat.st_size,
                                     entry["codec"], entry["sampling"], entry.get("annotation")], sort_keys=True).encode()).hexdigest()
-    with _GENERATE_LOCK:
+    with _LOCK:
+        if key in _VIDEOS:
+            return _VIDEOS[key]
+        video_lock = _VIDEO_LOCKS.setdefault(key, threading.Lock())
+    started = time.perf_counter()
+    path = entry.get("path")
+    sampling = entry["sampling"]
+    if path and Path(path).is_file():
+        with safe_open(path, framework="np") as handle:
+            metadata = handle.metadata() or {}
+        saved_start = float(metadata.get("video_start", 0.0))
+        saved_end = metadata.get("video_end", "None")
+        saved_end = None if saved_end == "None" else float(saved_end)
+        matches = (
+            metadata.get("codec_fingerprint") == _codec_fingerprint(entry["codec"])
+            and os.path.abspath(metadata.get("source_path", "")) == str(source.absolute())
+            and saved_start == float(sampling.get("start", 0.0))
+            and saved_end == sampling.get("end")
+            and "num_frames" not in sampling
+            and sampling.get("sample_fps") is None
+        )
+        if not matches:
+            path = None
+    else:
+        path = None
+    prepared = _prepare_preview({"media": {**entry, "path": path}, "mode": "cache" if path else "online"})
+    codec_seconds = time.perf_counter() - started
+    with video_lock:
         if key not in _VIDEOS:
             prefix = Path(_GENERATED_DIRECTORY.name) / key
-            request = {**entry, "output": str(prefix) + ".safetensors", "video_output": str(prefix) + ".mp4"}
-            python = Path(__file__).resolve().parents[1] / ".venv-eval/bin/python"
-            process = subprocess.run([str(python), str(Path(__file__).with_name("eval_preview.py"))],
-                                     input=json.dumps(request), capture_output=True, text=True)
-            if process.returncode:
-                raise RuntimeError((process.stderr or process.stdout)[-4000:])
-            _VIDEOS[key] = json.loads(process.stdout.strip().splitlines()[-1])
+            started = time.perf_counter()
+            start = float(sampling.get("start", 0.0))
+            stop = sampling.get("end")
+            _VIDEOS[key] = render_cache_video(
+                prepared["path"], str(source), str(prefix) + ".mp4", mode=prepared["codec_mode"],
+                regions_path=prepared["regions_path"], start=start,
+                duration=float(stop) - start if stop is not None else None,
+                annotation=entry.get("annotation"),
+            )
+            _VIDEOS[key]["timings"] = {"codec": codec_seconds, "video": time.perf_counter() - started}
         return _VIDEOS[key]
 
 
-def _original_frames(source, timestamps, sizes):
+def _iter_original_frames(source, timestamps, sizes):
     import av
     from PIL import Image
 
-    images = []
     with av.open(source) as container:
         stream = container.streams.video[0]
         rate = float(stream.average_rate)
         origin = stream.start_time or 0
+        decoded = None
+        frame = None
+        previous = None
         for timestamp, size in zip(timestamps, sizes):
             target = round(float(timestamp) * rate)
-            container.seek(max(0, int(float(timestamp) / stream.time_base) + origin), stream=stream, backward=True)
-            image = None
-            for frame in container.decode(stream):
+            if previous is None or timestamp < previous or timestamp - previous > 2.0:
+                container.seek(max(0, int(float(timestamp) / stream.time_base) + origin), stream=stream, backward=True)
+                decoded = iter(container.decode(stream))
+                frame = None
+            while True:
+                if frame is None:
+                    frame = next(decoded, None)
+                if frame is None:
+                    raise ValueError(f"Source video has no frame at {timestamp:.3f}s")
                 if round(float((frame.pts - origin) * stream.time_base) * rate) >= target:
-                    image = frame.to_image().resize(size, Image.Resampling.BILINEAR)
                     break
-            if image is None:
-                raise ValueError(f"Source video has no frame at {timestamp:.3f}s")
-            images.append(image)
-    return images
+                frame = None
+            yield frame.to_image().resize(size, Image.Resampling.BILINEAR)
+            previous = timestamp
+
+
+def _original_frames(source, timestamps, sizes):
+    return list(_iter_original_frames(source, timestamps, sizes))
 
 
 def cache_preview(path, second, side=384, *, variant="codec", regions_path=None, source=None):
