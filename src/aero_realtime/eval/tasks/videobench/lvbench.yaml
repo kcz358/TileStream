@@ -1,0 +1,3 @@
+task: lvbench
+class: !function aero_realtime.eval.tasks.videobench.sandbox.VideoBenchTask
+upstream: lvbench/lvbench.yaml

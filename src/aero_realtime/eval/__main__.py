@@ -22,6 +22,7 @@ def _pin_visible_device() -> None:
     local_rank = os.environ.get("LOCAL_RANK")
     if world_size > 1 and local_rank is not None and "CUDA_VISIBLE_DEVICES" not in os.environ:
         os.environ["CUDA_VISIBLE_DEVICES"] = local_rank
+        os.environ["LOCAL_RANK"] = "0"
 
 
 _pin_visible_device()

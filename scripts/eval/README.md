@@ -1,5 +1,20 @@
 # Evaluation
 
+## Video benchmarks
+
+Use `task=videobench` to run VideoMME, LVBench, VideoMME-v2, TimeLens
+(ActivityNet, Charades, QVHighlights), and JumpScore. Each task loads its
+LMMs-Eval YAML directly and reuses its dataset, prompts, and scoring.
+
+```bash
+source /frankweiliu/kckczhang/.cache/eval_cache_env.sh
+NPROC=8 BATCH=1 scripts/eval/run_dp.sh "$AERO_MODEL_PATH" videobench
+```
+
+Individual task groups are `videomme`, `lvbench`, `videomme_v2`, `timelens`,
+and `jumpscore`. Select a subset with
+`'eval_config.task.names=[videomme,lvbench]'`.
+
 ## Native Qwen with vLLM
 
 Use `backend=qwen_vllm` for native Qwen3.5 inference over the same task prompts,

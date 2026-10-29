@@ -17,6 +17,7 @@ launcher points at ``results/<model>/<group>``::
 
 from __future__ import annotations
 
+import inspect
 import json
 import shutil
 import time
@@ -69,7 +70,10 @@ def _aggregate(task: Task, records: list[dict[str, Any]], output_dir: str) -> di
             continue
         values = [record[metric] for record in records if metric in record]
         if values:
-            results[metric] = function(values, args)
+            if "args" in inspect.signature(function).parameters:
+                results[metric] = function(values, args=args)
+            else:
+                results[metric] = function(values)
     return results
 
 

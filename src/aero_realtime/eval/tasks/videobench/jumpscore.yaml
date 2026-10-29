@@ -1,0 +1,3 @@
+task: JumpScore
+class: !function aero_realtime.eval.tasks.videobench.sandbox.VideoBenchTask
+upstream: jumpscore/jumpscore.yaml

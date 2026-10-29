@@ -1,0 +1,7 @@
+# @package eval_config.task
+names:
+  - videomme
+group: videomme
+limit: null
+offset: 0
+batch_size: 1

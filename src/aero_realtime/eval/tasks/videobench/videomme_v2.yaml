@@ -1,0 +1,3 @@
+task: videomme_v2
+class: !function aero_realtime.eval.tasks.videobench.sandbox.VideoBenchTask
+upstream: videomme_v2/videomme_v2.yaml
