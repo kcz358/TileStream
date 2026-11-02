@@ -1,0 +1,7 @@
+*
+!Dockerfile
+!*.py
+!*.mjs
+!package.json
+!package-lock.json
+!install-deps.sh
