@@ -37,6 +37,7 @@ train = [
     "librosa",
     "lmms-engine[all] @ git+https://github.com/EvolvingLMMs-Lab/lmms-engine.git@main",
     "qwen-vl-utils",
+    "swanlab>=0.10.3",
     "transformers==5.8.1",
 ]
 
