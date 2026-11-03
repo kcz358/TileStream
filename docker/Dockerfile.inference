@@ -1,3 +1,5 @@
+# Use BuildKit with host networking; the legacy builder could not reach the configured mirrors here.
+# docker buildx build --builder default --network host --progress plain --load -f docker/Dockerfile.inference -t sn-zw.tencentcloudcr.com/kckczhang/codec_eval:py312-torch2.11-cu130 .
 FROM nvidia/cuda:13.0.1-cudnn-devel-ubuntu24.04 AS inference-base
 
 ENV DEBIAN_FRONTEND=noninteractive \
@@ -37,12 +39,32 @@ RUN uv pip install --python "$VENV/bin/python" \
         torch torchvision torchaudio torchcodec \
         --torch-backend cu130
 
+FROM inference-base AS vllm-build
+
+COPY docker/wheels/vllm-aero333339b94.tar.gz /tmp/vllm-source.tar.gz
+RUN mkdir -p /scratch/vllm \
+    && tar -xzf /tmp/vllm-source.tar.gz -C /scratch/vllm \
+    && uv pip install --python "$VENV/bin/python" \
+        'cmake>=3.26.1' ninja 'packaging>=24.2' 'setuptools>=77.0.3,<81.0.0' \
+        'setuptools-scm>=8.0' 'setuptools-rust>=1.9.0' wheel jinja2 build \
+    && curl -fL --retry 3 \
+        https://wheels.vllm.ai/98dff2a81d747d1dba01a47f939f48c3526d4206/vllm-0.29.0-cp38-abi3-manylinux_2_28_x86_64.whl \
+        -o /tmp/vllm-kernels.whl
+
+WORKDIR /scratch/vllm
+RUN python use_existing_torch.py --prefix \
+    && VLLM_USE_PRECOMPILED=1 \
+        VLLM_PRECOMPILED_WHEEL_LOCATION=/tmp/vllm-kernels.whl \
+        VLLM_VERSION_OVERRIDE=0.29.0+aero333339b94.cu130 \
+        python -m build --wheel --no-isolation --outdir /wheels
+
 FROM inference-base
 
 RUN printf '%s\n' 'hydra-core==1.3.2' >> /opt/inference-constraints.txt
+RUN sed -i 's/opencv-python\(\|-headless\)==4.12.0.88/opencv-python\1==4.13.0.92/' /opt/inference-constraints.txt
 
-# vLLM 0.21 cu130 kernels with Aero models/processors from fork commit 33932f9729.
-COPY docker/wheels/vllm-0.21.0+aero33932f9729.cu130-cp312-cp312-linux_x86_64.whl /wheels/
+# Aero fork 333339b94 with matching precompiled kernels from base 98dff2a81.
+COPY --from=vllm-build /wheels/vllm-*.whl /wheels/
 COPY docker/wheels/codec_video_prep-0.2.9-cp312-cp312-linux_x86_64.whl /wheels/
 
 RUN uv pip install --python "$VENV/bin/python" \
@@ -66,17 +88,20 @@ WORKDIR /scratch/aero-realtime
 COPY pyproject.toml README.md ./
 COPY src/ ./src/
 COPY scripts/eval/ ./scripts/eval/
+COPY docker/wheels/fpsbench-1.0.0-py3-none-any.whl /wheels/
 
 RUN printf '%s\n' \
         'lmms-eval @ file:///scratch/lmms-eval' \
-        'vllm @ file:///wheels/vllm-0.21.0+aero33932f9729.cu130-cp312-cp312-linux_x86_64.whl' \
+        'vllm @ file:///wheels/vllm-0.29.0+aero333339b94.cu130-cp312-cp312-linux_x86_64.whl' \
+        'fpsbench @ file:///wheels/fpsbench-1.0.0-py3-none-any.whl' \
         > /opt/inference-overrides.txt \
     && uv pip install --python "$VENV/bin/python" \
         --constraint /opt/inference-constraints.txt \
         --overrides /opt/inference-overrides.txt \
-        -e ".[eval]"
+        -e ".[eval]" \
+    && ln -s "$VENV" .venv-eval
 
-RUN python -c "import torch, torchcodec, vllm; from codec_video_prep import CodecMergeConfig, cv_reader_fast, run_preinfer_memory; from vllm.model_executor.models.aero_realtime_stream import AeroRealtimeStreamForConditionalGeneration; from aero_realtime.eval.models.aero_stream_vllm import AeroStreamModel" \
+RUN python -c "import torch, torchcodec, vllm; from codec_video_prep import CodecMergeConfig, cv_reader_fast, run_preinfer_memory; from vllm.model_executor.models.aero_realtime_stream import AeroRealtimeStreamQwen3_5ForConditionalGeneration; from vllm.transformers_utils.configs.aero_realtime import AeroRealtimeStreamConfig; from aero_realtime.eval.models.aero_stream_vllm import AeroStreamModel; c = AeroRealtimeStreamConfig(backbone_family='qwen3_5', architectures=['AeroRealtimeStreamForConditionalGeneration']); assert c.architectures == ['AeroRealtimeStreamQwen3_5ForConditionalGeneration']; assert c.text_config.model_type == 'qwen3_5_text'; print('vllm:', vllm.__version__, 'backbone:', c.backbone_family)" \
     && python -m aero_realtime.eval --cfg job
 
 RUN apt-get update \

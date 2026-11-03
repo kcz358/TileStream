@@ -1,74 +1,71 @@
-"""Build experimental high-level JavaScript action labels from CAD and PSAI."""
+"""Build merged JavaScript computer-use actions from CAD and PSAI."""
 
 from __future__ import annotations
 
 import argparse
-from collections import Counter
-from concurrent.futures import ProcessPoolExecutor
-from dataclasses import dataclass
-from functools import lru_cache, partial
 import json
 import math
+import os
+from collections import Counter
+from concurrent.futures import ProcessPoolExecutor
+from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 from urllib.parse import unquote
 
 import pyarrow as pa
 import pyarrow.parquet as pq
-from tokenizers import Tokenizer
 import yaml
-
 from build_computer_use_actions_parquet import (
-    Actions, SCHEMA, convert_cad, convert_psai, text_message,
+    SCHEMA,
+    decode_json,
+    key_name,
+    probe_video,
+    text_message,
 )
-
+from tokenizers import Tokenizer
 
 PROMPT = (
-    "Describe recorded computer interactions as executable JavaScript using await app "
-    "calls, without markdown or explanation. Coordinates in these training labels are "
-    "absolute screen positions normalized to integers from 0 to 1000; the execution "
-    "adapter must convert them to its coordinate space. Available calls: "
-    "app.click([x,y],options), app.drag([x1,y1],[x2,y2]), "
-    "app.scroll([x,y],direction,amount), app.pressKey(keyOrChord), app.typeText(text). "
-    "click options can include mouseButton, clickCount, key, and durationMs. "
-    "Default clicks use the left button; durationMs is included for holds of at least "
-    "500 ms. A drag is one left-button gesture summarized by its endpoints. "
-    "scroll directions are up, down, left, right and amount preserves the source "
-    "scroll magnitude, without claiming calibration to UI scroll units. Chords join "
-    "ctrl, shift, alt, or super and a key with +. Preserve text case and punctuation. "
-    "Output void 0; in seconds without a supported high-level action. "
-    "Actions are reported once in the second where they finish; an action may start "
-    "in an earlier observation. Calls are ordered by their source start times. "
-    "Continuous cursor motion, exact within-second delays, short click hold times, "
-    "and exact drag paths are not reproduced."
+    "Operate the computer to complete the user's request. Output executable JavaScript "
+    "using await app calls, without markdown or explanation. Calls: app.click([x,y],options), "
+    "app.drag([x1,y1],[x2,y2],options), app.scroll([x,y],direction,amount,options), "
+    "app.pressKey(keyOrChord,options), app.typeText(text). Coordinates are normalized "
+    "to 0-1000 from the screen's top-left. Options are optional: mouseButton selects "
+    "left, middle, right, back or forward; key specifies held modifiers; modifiers "
+    "specifies a native modifier mask; durationMs specifies a hold; clickCount specifies "
+    "repeated clicks; repeat specifies repeated key presses; path specifies drag waypoints. Scroll directions are up, down, "
+    "left or right. Join keys with + for chords. For overlapping inputs use "
+    "app.mouseDown([x,y],options), app.mouseMove([x,y]), app.mouseUp([x,y],options), "
+    "app.keyDown(key), app.keyUp(key). Output void 0; when no action is needed."
+)
+TOKENIZER_PATH = (
+    "/frankweiliu/kckczhang/output/"
+    "aero_realtime_stream_qwen3_5_unfrizlm_v8_merge_256frames_2600steps/tokenizer.json"
 )
 MODIFIERS = {
     "SHIFT": "shift", "LSHIFT": "shift", "RSHIFT": "shift",
     "CTRL": "ctrl", "LCTRL": "ctrl", "RCTRL": "ctrl",
     "ALT": "alt", "LALT": "alt", "RALT": "alt",
     "LWIN": "super", "RWIN": "super", "SUPER": "super",
+    "ALT_GR": "altgr",
 }
 KEYS = {
     "BACKSPACE": "backspace", "TAB": "tab", "ENTER": "enter", "ESCAPE": "escape",
-    "SPACE": "space", "DELETE": "delete", "INSERT": "insert", "HOME": "home",
-    "END": "end", "PGUP": "pageup", "PGDN": "pagedown", "LEFT": "left",
-    "RIGHT": "right", "UP": "up", "DOWN": "down", "CAPSLOCK": "capslock",
-    "NUMLOCK": "numlock", "SCROLLLOCK": "scrolllock", "PRINTSCREEN": "printscreen",
-    "PAUSE": "pause", "MENU": "menu", "COMMA": ",", "PERIOD": ".",
-    "SEMICOLON": ";", "QUOTE": "'", "SLASH": "/", "BACKSLASH": "\\",
-    "MINUS": "-", "EQUAL": "=", "BACKQUOTE": "`", "LBRACKET": "[",
-    "RBRACKET": "]",
+    "SPACE": "space", "DELETE": "delete", "INSERT": "insert", "HOME": "home", "END": "end",
+    "PGUP": "pageup", "PGDN": "pagedown", "LEFT": "left", "RIGHT": "right", "UP": "up",
+    "DOWN": "down", "CAPSLOCK": "capslock", "NUMLOCK": "numlock", "SCROLLLOCK": "scrolllock",
+    "PRINTSCREEN": "printscreen", "PAUSE": "pause", "MENU": "menu", "COMMA": "comma",
+    "PERIOD": "period", "SEMICOLON": "semicolon", "QUOTE": "apostrophe", "SLASH": "slash",
+    "BACKSLASH": "backslash", "MINUS": "minus", "EQUAL": "equal", "BACKQUOTE": "grave",
+    "LBRACKET": "bracketleft", "RBRACKET": "bracketright", "+": "plus",
+    "CAPS_LOCK": "capslock", "NUM_LOCK": "numlock", "SCROLL_LOCK": "scrolllock",
+    "PRINT_SCREEN": "printscreen", "MEDIA_VOLUME_MUTE": "volume_mute",
+    "MEDIA_VOLUME_DOWN": "volume_down", "MEDIA_VOLUME_UP": "volume_up",
+    "VK_173": "volume_mute", "VK_174": "volume_down", "VK_175": "volume_up",
+    "VK_12": "clear", "VK_106": "numpad_multiply", "VK_170": "browser_search",
+    "VK_176": "media_next", "VK_177": "media_previous", "VK_179": "media_play_pause",
+    "VK_181": "launch_media", "VK_183": "launch_app2",
 }
-BUTTONS = {"L": "left", "R": "right", "M": "middle", "X1": "back", "X2": "forward"}
-MODIFIER_ORDER = ("ctrl", "shift", "alt", "super")
-TOKENIZER_PATH = (
-    "/frankweiliu/kckczhang/output/"
-    "aero_realtime_stream_qwen3_5_unfrizlm_v8_merge_256frames_2600steps/tokenizer.json"
-)
-
-
-def call(method, *args):
-    arguments = ",".join(json.dumps(a, ensure_ascii=False, separators=(",", ":")) for a in args)
-    return f"await app.{method}({arguments});"
 
 
 @dataclass
@@ -77,9 +74,14 @@ class Operation:
     end: float
     method: str
     args: list
+    events: list[int] = field(default_factory=list)
 
     def code(self):
-        return call(self.method, *self.args)
+        return f"await app.{self.method}({','.join(dumps(arg) for arg in self.args)});"
+
+
+def dumps(value):
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
 
 
 @lru_cache(maxsize=1)
@@ -87,313 +89,414 @@ def tokenizer():
     return Tokenizer.from_file(TOKENIZER_PATH)
 
 
-def token_histogram(texts):
-    counts = Counter()
-    for start in range(0, len(texts), 512):
-        counts.update(len(e.ids) for e in tokenizer().encode_batch(
-            texts[start:start + 512], add_special_tokens=False,
-        ))
-    return counts
-
-
-class CodeActions(Actions):
-    def __init__(self, duration, width, height):
-        super().__init__(duration, width, height)
+class CodeActions:
+    def __init__(self, source, duration, screen):
+        self.source = source
+        self.duration = duration
+        self.screen = screen
+        self.stats = Counter()
+        self.operations = []
         self.pending_mouse = {}
-        self.held_keys = set()
+        self.held_keys = {}
         self.modifiers = set()
         self.cad_mask = 0
-        self.operations = []
-        self.code_stats = Counter()
-        self.token_stats = {"raw": Counter(), "code": Counter(), "active_code": Counter()}
+        self.cursor = None
+        self.event_count = 0
 
-    def cad_frame(self, frame):
-        for event in frame["events"]:
-            if event["type"] == "active_app":
-                timestamp = float(event["video_t_ms"]) / 1000
-                self.operations.append(Operation(timestamp, timestamp, "barrier", []))
-        super().cad_frame(frame)
+    def point(self, event):
+        if event.get("x") is None or event.get("y") is None:
+            return self.cursor
+        screen = self.screen[0]
+        x = (event["x"] - screen.get("originX", 0)) * 1000 / screen["width"]
+        y = (event["y"] - screen.get("originY", 0)) * 1000 / screen["height"]
+        if not math.isfinite(x) or not math.isfinite(y):
+            raise ValueError("Non-finite cursor position")
+        if not (0 <= x <= 1000 and 0 <= y <= 1000):
+            self.stats["out_of_bounds_samples"] += 1
+        return [min(1000, max(0, round(x))), min(1000, max(0, round(y)))]
 
-    def psai_event(self, event, start):
-        if event.get("action") == "window_focus":
-            timestamp = float(event["time_stamp"]) - start
-            self.operations.append(Operation(timestamp, timestamp, "barrier", []))
-        super().psai_event(event, start)
-
-    def reject(self, start, end, reason):
-        self.code_stats[f"excluded_{reason}"] += 1
-        first = max(0, math.floor(start + 1e-7))
-        last = min(self.seconds - 1, math.floor(end + 1e-7))
-        self.invalid.update(range(first, last + 1))
-
-    def current_modifiers(self, event):
-        if "type" in event:
+    def options(self, event):
+        if self.source == "cad":
             mask = int(event.get("modifiers", self.cad_mask))
             if mask & ~3:
-                return None
-            return tuple(m for bit, m in ((2, "ctrl"), (1, "shift")) if mask & bit)
-        return tuple(m for m in MODIFIER_ORDER if m in self.modifiers)
+                return {"modifiers": mask}
+            key = "+".join(name for bit, name in ((2, "ctrl"), (1, "shift")) if mask & bit)
+        else:
+            key = "+".join(name for name in ("ctrl", "shift", "alt", "super", "altgr") if name in self.modifiers)
+        return {"key": key} if key else {}
 
-    def emit(self, timestamp, mouse, key, position, event=None):
-        super().emit(timestamp, mouse, key, position, event)
-        if not 0 <= timestamp < self.seconds or self.masked or event is None:
-            return
-        if mouse != "none":
-            self.mouse(timestamp, mouse, position, event)
-        elif key != "none":
-            self.keyboard(timestamp, key, event)
+    def operation(self, start, end, method, args, events=()):
+        op = Operation(start, end, method, args, list(events))
+        self.operations.append(op)
+        return op
 
-    def mouse(self, timestamp, mouse, position, event):
-        if mouse in ("move",) or mouse.startswith("drag:"):
-            for gesture in self.pending_mouse.values():
-                if gesture["points"][-1] != position:
-                    gesture["points"].append(position)
-            self.code_stats["cursor_samples_absorbed"] += 1
+    def move(self, point):
+        if point is None:
             return
-        if mouse.startswith("down:"):
-            button = mouse.split(":", 1)[1]
+        self.cursor = point
+        for gesture in self.pending_mouse.values():
+            gesture["last"] = point
+            distance = math.dist(gesture["origin"], point)
+            if distance > gesture["distance"]:
+                gesture["distance"] = distance
+                gesture["furthest"] = point
+
+    def finish_mouse(self, button, gesture, timestamp, point, events):
+        options = dict(gesture["options"])
+        if button != "left":
+            options["mouseButton"] = button
+        origin = gesture["origin"]
+        point = point or gesture["last"]
+        if gesture["overlap"]:
+            self.operation(gesture["start"], gesture["start"], "mouseDown", [origin, options], gesture["events"])
+            if point != origin:
+                self.operation(timestamp, timestamp, "mouseMove", [point])
+            self.operation(timestamp, timestamp, "mouseUp", [point, {"mouseButton": button}], events)
+            self.stats["overlapping_gestures"] += 1
+            return
+        held = round((timestamp - gesture["start"]) * 1000)
+        if held >= 500:
+            options["durationMs"] = held
+        if gesture["distance"] > 3:
+            if math.dist(origin, point) <= 3:
+                options["path"] = [gesture["furthest"], point]
+            args = [origin, point] + ([options] if options else [])
+            method = "drag"
+        else:
+            args = [origin] + ([options] if options else [])
+            method = "click"
+        self.operation(gesture["start"], timestamp, method, args, [*gesture["events"], *events])
+
+    def mouse(self, event, timestamp, point, event_id):
+        button = {"x1": "back", "x2": "forward"}.get(event["button"], event["button"])
+        down = event.get("isDown", event.get("pressed"))
+        if down:
             if button in self.pending_mouse:
                 previous = self.pending_mouse.pop(button)
-                self.reject(previous["start"], timestamp, "unmatched_mouse_down")
-            modifiers = self.current_modifiers(event)
-            self.pending_mouse[button] = {
-                "start": timestamp, "points": [position], "modifiers": modifiers,
-                "interleaved": bool(self.pending_mouse),
-            }
-            for other, gesture in self.pending_mouse.items():
-                if other != button:
-                    gesture["interleaved"] = True
-            return
-        if mouse.startswith("up:"):
-            button = mouse.split(":", 1)[1]
+                self.operation(previous["start"], previous["start"], "mouseDown",
+                               [previous["origin"], {"mouseButton": button}], previous["events"])
+                self.stats["repeated_mouse_down"] += 1
+            for gesture in self.pending_mouse.values():
+                gesture["overlap"] = True
+            self.pending_mouse[button] = {"start": timestamp, "origin": point, "last": point,
+                                          "furthest": point, "distance": 0, "options": self.options(event),
+                                          "overlap": bool(self.pending_mouse), "events": [event_id]}
+        else:
             gesture = self.pending_mouse.pop(button, None)
             if gesture is None:
-                self.code_stats["unmatched_mouse_releases"] += 1
-                self.reject(timestamp, timestamp, "unmatched_mouse_release")
-                return
-            start = gesture["start"]
-            points = gesture["points"] + [position]
-            modifiers = gesture["modifiers"]
-            if (gesture["interleaved"] or modifiers is None or timestamp - start > 10
-                    or any(p is None for p in points)):
-                self.reject(start, timestamp, "unsupported_mouse_gesture")
-                return
-            origin = points[0]
-            moved = max(math.dist(origin, p) for p in points) > 3
-            if moved:
-                if button != "L" or modifiers or math.dist(origin, position) <= 3:
-                    self.reject(start, timestamp, "unsupported_drag")
-                    return
-                self.operations.append(Operation(start, timestamp, "drag", [list(origin), list(position)]))
-                self.code_stats["drag_pairs"] += 1
+                options = self.options(event)
+                if button != "left":
+                    options["mouseButton"] = button
+                self.operation(timestamp, timestamp, "click", [point] + ([options] if options else []), [event_id])
+                self.stats["release_only_clicks"] += 1
             else:
-                options = {}
-                if button != "L":
-                    if button not in ("R", "M"):
-                        self.reject(start, timestamp, "unsupported_mouse_button")
-                        return
-                    options["mouseButton"] = BUTTONS[button]
-                if modifiers:
-                    options["key"] = "+".join(modifiers)
-                duration_ms = round((timestamp - start) * 1000)
-                if duration_ms >= 500:
-                    options["durationMs"] = duration_ms
-                args = [list(origin)] + ([options] if options else [])
-                self.operations.append(Operation(start, timestamp, "click", args))
-                self.code_stats["click_pairs"] += 1
-                self.code_stats["long_click_holds"] += duration_ms >= 500
-                self.code_stats["clicks_crossing_seconds"] += int(start) != int(timestamp)
-            return
-        if mouse.startswith("scroll:"):
-            for gesture in self.pending_mouse.values():
-                gesture["interleaved"] = True
-            modifiers = self.current_modifiers(event)
-            if modifiers is None or modifiers:
-                self.reject(timestamp, timestamp, "modified_scroll")
-                return
-            _, dx, dy = mouse.split(":")
-            for axis, delta in (("horizontal", float(dx)), ("vertical", float(dy))):
-                if not delta:
-                    continue
-                direction = (("right" if delta > 0 else "left") if axis == "horizontal"
-                             else ("down" if delta > 0 else "up"))
-                amount = abs(delta)
-                if amount.is_integer():
-                    amount = int(amount)
-                self.operations.append(Operation(timestamp, timestamp, "scroll", [list(position), direction, amount]))
+                self.finish_mouse(button, gesture, timestamp, point, [event_id])
 
-    def keyboard(self, timestamp, key, event):
-        for gesture in self.pending_mouse.values():
-            gesture["interleaved"] = True
-        if key.startswith("mods:"):
-            self.cad_mask = int(event["modifiers"])
+    def keyboard(self, event, timestamp, event_id):
+        raw_name = event.get("name", event.get("characters"))
+        if (not raw_name or raw_name == "unknown") and event.get("keyCode") is None:
+            self.stats["unnamed_key_events"] += 1
             return
-        name = unquote(key.split(":", 1)[1].split("@", 1)[0])
-        raw_name = event.get("name", "")
-        if ("type" not in event and "ctrl" in self.modifiers
-                and isinstance(raw_name, str) and len(raw_name) == 1
-                and 1 <= ord(raw_name) <= 26):
+        name = unquote(key_name(raw_name, event.get("keyCode")))
+        if name in ("VK_0", "VK_255"):
+            self.stats["unnamed_key_events"] += 1
+            return
+        ctrl_held = "ctrl" in self.modifiers or (
+            self.source == "cad" and int(event.get("modifiers", self.cad_mask)) & 2
+        )
+        if isinstance(raw_name, str) and len(raw_name) == 1 and 1 <= ord(raw_name) <= 26 and ctrl_held:
             name = chr(ord(raw_name) + 64)
-            self.code_stats["control_characters_decoded"] += 1
-        down = key.startswith("down:")
+        elif raw_name == "\x1c" and ctrl_held:
+            name = "BACKSLASH"
+        down = event.get("isDown", event.get("action") == "press")
         if name in MODIFIERS:
             modifier = MODIFIERS[name]
             if down:
-                self.held_keys.add(name)
+                self.modifiers.add(modifier)
             else:
-                self.held_keys.discard(name)
-            self.modifiers = {MODIFIERS[k] for k in self.held_keys if k in MODIFIERS}
-            self.code_stats["modifier_events_absorbed"] += 1
+                self.modifiers.discard(modifier)
+            self.stats["modifier_key_events_absorbed"] += 1
             return
+        self.event_count += 1
+        if not down and name in self.held_keys:
+            op = self.held_keys.pop(name)
+            op.events.append(event_id)
+            op.end = timestamp
+            if op.method == "pressKey" and timestamp - op.start >= .5:
+                if len(op.args) == 1:
+                    op.args.append({})
+                op.args[1]["durationMs"] = round((timestamp - op.start) * 1000)
+            self.stats["key_releases_paired"] += 1
+            return
+        options = self.options(event)
+        character = event.get("characters", event.get("macos_raw_chars", event.get("name", ""))) or ""
+        if name == "SPACE" and options.get("key", "") in ("", "shift") and "modifiers" not in options:
+            character = " "
+        printable = bool(character) and character.isprintable() and (
+            "characters" in event or "macos_raw_chars" in event or len(character) == 1
+        )
+        if (printable and "modifiers" not in options
+                and options.get("key", "") in ("", "shift")):
+            op = self.operation(timestamp, timestamp, "character", [character], [event_id])
+        else:
+            key = KEYS.get(name, name.lower())
+            if options.get("key"):
+                key = options.pop("key") + "+" + key
+            op = self.operation(timestamp, timestamp, "pressKey", [key] + ([options] if options else []), [event_id])
         if down:
-            self.held_keys.add(name)
+            self.held_keys[name] = op
         else:
-            if name in self.held_keys:
-                self.held_keys.discard(name)
-                self.code_stats["matched_key_releases_absorbed"] += 1
-                return
-            if "type" in event:
-                self.code_stats["unmatched_cad_key_releases"] += 1
-                self.reject(timestamp, timestamp, "unmatched_cad_key_release")
-                return
-            self.code_stats["psai_release_only_keys"] += 1
-        modifiers = self.current_modifiers(event)
-        if modifiers is None:
-            self.reject(timestamp, timestamp, "unknown_modifier_mask")
+            self.stats["release_only_keys"] += 1
+
+    def add(self, event, timestamp_ms):
+        kind = event.get("type", event.get("action"))
+        if not math.isfinite(timestamp_ms):
+            raise ValueError("Input event has a non-finite timestamp")
+        if timestamp_ms < 0 or timestamp_ms >= self.duration * 1000:
+            self.stats["events_before_video" if timestamp_ms < 0 else "events_after_video"] += 1
             return
-        if "type" in event:
-            character = event.get("characters", "")
-            self.cad_mask = int(event.get("modifiers", self.cad_mask))
+        timestamp = timestamp_ms / 1000
+        if kind == "screen_config":
+            self.screen = event["screens"]
+            return
+        if kind in ("active_app", "window_focus"):
+            self.operation(timestamp, timestamp, "barrier", [])
+            return
+        if kind == "mouse_delta":
+            self.stats["relative_mouse_samples_absorbed"] += 1
+            return
+        if kind == "modifier_change":
+            if self.source == "cad":
+                self.cad_mask = int(event["modifiers"])
+            else:
+                modifier = MODIFIERS.get(unquote(key_name(event["name"])))
+                if modifier:
+                    if event["state"] == "pressed":
+                        self.modifiers.add(modifier)
+                    else:
+                        self.modifiers.discard(modifier)
+            self.stats["modifier_changes_absorbed"] += 1
+            return
+        if kind not in ("move", "mouse_move", "drag", "click", "scroll", "key", "press", "release"):
+            return
+        point = self.point(event)
+        if kind in ("move", "mouse_move", "drag"):
+            self.move(point)
+            self.stats["cursor_samples_absorbed"] += 1
+            return
+        event_id = sum(self.stats[f"source_{k}"] for k in ("click", "scroll", "key", "press", "release"))
+        self.stats[f"source_{kind}"] += 1
+        if kind == "click":
+            self.event_count += 1
+            self.move(point)
+            self.mouse(event, timestamp, point, event_id)
+        elif kind == "scroll":
+            self.event_count += 1
+            self.move(point)
+            dx, dy = event.get("deltaX", event.get("dx", 0)), event.get("deltaY", event.get("dy", 0))
+            for axis, delta in (("horizontal", dx), ("vertical", dy)):
+                if delta:
+                    direction = (("right" if delta > 0 else "left") if axis == "horizontal"
+                                 else ("down" if delta > 0 else "up"))
+                    amount = abs(delta)
+                    if float(amount).is_integer():
+                        amount = int(amount)
+                    options = self.options(event)
+                    self.operation(timestamp, timestamp, "scroll", [point, direction, amount] + ([options] if options else []), [event_id])
+            if not dx and not dy:
+                self.event_count -= 1
         else:
-            character = event.get("name", "")
-        if len(character) == 1 and character.isprintable() and not set(modifiers) - {"shift"}:
-            if "type" in event or not modifiers:
-                self.operations.append(Operation(timestamp, timestamp, "character", [character]))
-                return
-        app_key = KEYS.get(name)
-        if app_key is None and (len(name) == 1 or name.startswith("NUMPAD")
-                                or (name.startswith("F") and name[1:].isdigit())):
-            app_key = name.lower()
-        if app_key is None or app_key == "+" or not app_key.isprintable():
-            self.reject(timestamp, timestamp, "unsupported_key_name")
-            return
-        self.operations.append(Operation(timestamp, timestamp, "pressKey", ["+".join((*modifiers, app_key))]))
+            for gesture in self.pending_mouse.values():
+                gesture["overlap"] = True
+            self.keyboard(event, timestamp, event_id)
 
     def merged_operations(self):
-        for gesture in self.pending_mouse.values():
-            self.reject(gesture["start"], self.seconds - 1, "unfinished_mouse_gesture")
+        for button, gesture in self.pending_mouse.items():
+            options = dict(gesture["options"])
+            options["mouseButton"] = button
+            self.operation(gesture["start"], gesture["start"], "mouseDown", [gesture["origin"], options], gesture["events"])
+            self.stats["unfinished_mouse_holds"] += 1
         clean = []
-        for op in sorted(self.operations, key=lambda op: (op.start, op.end)):
-            if op.method == "barrier":
-                clean.append(op)
-                continue
-            first, last = int(op.start), int(op.end)
-            if any(s in self.invalid for s in range(first, last + 1)):
-                self.code_stats["operations_in_invalid_seconds"] += 1
-                continue
+        for op in sorted(self.operations, key=lambda item: (item.start, item.end)):
             previous = clean[-1] if clean else None
-            same_second = previous is not None and int(previous.end) == int(op.end)
-            close = same_second and 0 <= op.start - previous.end <= .35
-            if close and op.method == previous.method == "character":
+            gap = op.start - previous.end if previous else math.inf
+            if op.method == "scroll":
+                merged = False
+                for candidate in reversed(clean):
+                    if candidate.method != "scroll" or op.start - candidate.end > .35:
+                        break
+                    same_axis = (op.args[1] in ("up", "down")) == (candidate.args[1] in ("up", "down"))
+                    if same_axis and op.args[1] != candidate.args[1]:
+                        break
+                    if (op.args[1] == candidate.args[1] and op.args[3:] == candidate.args[3:]
+                            and math.dist(op.args[0], candidate.args[0]) <= 10):
+                        candidate.args[2] += op.args[2]
+                        candidate.end = op.end
+                        candidate.events.extend(op.events)
+                        self.stats["scroll_events_merged"] += 1
+                        merged = True
+                        break
+                if merged:
+                    continue
+            if previous and op.method == previous.method == "character" and -.5 <= gap <= .8:
                 previous.args[0] += op.args[0]
+                previous.end = max(previous.end, op.end)
+                previous.events.extend(op.events)
+                self.stats["text_characters_merged"] += 1
+            elif (previous and op.method == previous.method == "scroll" and 0 <= gap <= .35
+                  and op.args[1] == previous.args[1] and op.args[3:] == previous.args[3:]
+                  and math.dist(op.args[0], previous.args[0]) <= 10):
+                previous.args[2] += op.args[2]
                 previous.end = op.end
-                self.code_stats["text_characters_merged"] += 1
-            elif close and op.method == previous.method == "scroll" and op.args[1] == previous.args[1]:
-                if math.dist(op.args[0], previous.args[0]) <= 10:
-                    previous.args[2] += op.args[2]
-                    previous.end = op.end
-                    self.code_stats["scroll_events_merged"] += 1
-                else:
-                    clean.append(op)
-            elif (close and op.method == previous.method == "click"
-                  and len(op.args) == len(previous.args) == 1
-                  and math.dist(op.args[0], previous.args[0]) <= 3):
-                previous.args.append({"clickCount": 2})
+                previous.events.extend(op.events)
+                self.stats["scroll_events_merged"] += 1
+            elif (previous and op.method == previous.method == "click" and 0 <= gap <= .35
+                  and math.dist(op.args[0], previous.args[0]) <= 3
+                  and (len(op.args) == 1 and (len(previous.args) == 1 or set(previous.args[1]) == {"clickCount"}))):
+                if len(previous.args) == 1:
+                    previous.args.append({"clickCount": 1})
+                previous.args[1]["clickCount"] += 1
                 previous.end = op.end
-                self.code_stats["double_clicks_merged"] += 1
+                previous.events.extend(op.events)
+                self.stats["repeated_clicks_merged"] += 1
+            elif (previous and op.method == previous.method == "pressKey" and -.5 <= gap <= .35
+                  and op.args[0] == previous.args[0]
+                  and {k: v for k, v in (op.args[1] if len(op.args) > 1 else {}).items() if k not in ("repeat", "durationMs")}
+                  == {k: v for k, v in (previous.args[1] if len(previous.args) > 1 else {}).items() if k not in ("repeat", "durationMs")}):
+                if len(previous.args) == 1:
+                    previous.args.append({})
+                previous.args[1]["repeat"] = previous.args[1].get("repeat", 1) + 1
+                previous.args[1].pop("durationMs", None)
+                previous.end = max(previous.end, op.end)
+                previous.events.extend(op.events)
+                self.stats["repeated_keys_merged"] += 1
             else:
                 clean.append(op)
         for op in clean:
             if op.method == "character":
-                if op.args[0] == " ":
-                    op.method, op.args = "pressKey", ["space"]
+                if op.args[0] and set(op.args[0]) == {" "}:
+                    count = len(op.args[0])
+                    op.method, op.args = "pressKey", ["space"] + ([{"repeat": count}] if count > 1 else [])
                 else:
                     op.method = "typeText"
-        return [op for op in clean if op.method != "barrier"]
+        clean = [op for op in clean if op.method != "barrier"]
+        covered = {event for op in clean for event in op.events}
+        if len(covered) != self.event_count:
+            raise ValueError(f"Action coverage mismatch: {len(covered)} != {self.event_count}")
+        self.stats["covered_action_events"] = len(covered)
+        return clean
 
-    def rows(self, source, identity, video, goal, clip_seconds):
-        operations = self.merged_operations()
-        grouped = [[] for _ in range(self.seconds)]
-        for op in operations:
-            grouped[int(op.end)].append(op)
+    def rows(self, identity, video, goal, clip_seconds):
+        if not goal:
+            raise ValueError("Task has no user request")
         rows = []
-        second = 0
-        raw_texts, code_texts, active_texts = [], [], []
-        while second < self.seconds:
-            if second in self.invalid:
-                second += 1
+        histogram = Counter()
+        operations = self.merged_operations()
+        buckets = [[] for _ in range(math.ceil(self.duration))]
+        for op in operations:
+            buckets[int(op.start)].append(op)
+        for first in range(0, len(buckets), clip_seconds):
+            end = min(self.duration, first + clip_seconds)
+            if not any(buckets[first:math.ceil(end)]):
+                self.stats["idle_only_clips"] += 1
                 continue
-            first = second
-            while second < self.seconds and second not in self.invalid and second - first < clip_seconds:
-                second += 1
-            selected = [op for bucket in grouped[first:second] for op in bucket]
-            if not selected:
-                self.code_stats["clips_without_high_level_actions"] += 1
-                self.code_stats["seconds_without_high_level_clips"] += second - first
-                continue
-            start = min(first, min(int(op.start) for op in selected))
             messages = [text_message("system", PROMPT, None), {
                 "role": "user", "time": None,
                 "content": [{"type": "video_url", "text": None, "video_url": {
-                    "url": video, "video_start": float(start), "video_end": float(second),
+                    "url": video, "video_start": float(first), "video_end": float(end),
                 }}],
-            }, text_message("user", goal or "Describe the recorded computer interactions.", 0.0)]
-            for index in range(first, second):
-                text = "".join(op.code() for op in grouped[index]) or "void 0;"
-                messages.append(text_message("assistant", text, float(index - start)))
-                code_texts.append(text)
-                raw_texts.append(";".join(e[1] for e in sorted(self.buckets[index])) or "none,none,null,null")
-                if grouped[index]:
-                    active_texts.append(text)
-                self.code_stats["high_level_operations"] += len(grouped[index])
-                self.code_stats["active_seconds"] += bool(grouped[index])
-                self.code_stats.update(f"calls_{op.method}" for op in grouped[index])
-            rows.append({
-                "id": f"{source}-code-{identity}-{first}-{second}", "realtime": True,
-                "duration": float(second - start), "user_audio": None,
-                "messages": json.dumps(messages, ensure_ascii=False, separators=(",", ":")),
-            })
-            self.code_stats["context_seconds"] += first - start
-            self.code_stats["retained_seconds"] += second - first
-            self.code_stats["video_seconds"] += second - start
+            }, text_message("user", goal, 0.0)]
+            for second in range(first, math.ceil(end)):
+                codes = []
+                for op in buckets[second]:
+                    codes.append(op.code())
+                    self.stats[f"calls_{op.method}"] += 1
+                text = "".join(codes) or "void 0;"
+                messages.append(text_message("assistant", text, float(second - first)))
+                self.stats["label_windows"] += 1
+                self.stats["active_windows"] += bool(codes)
+            texts = [m["content"][0]["text"] for m in messages if m["role"] == "assistant"]
+            histogram.update(len(item.ids) for item in tokenizer().encode_batch(texts, add_special_tokens=False))
+            rows.append({"id": f"{self.source}-code-{identity}-{first}-{end:g}", "realtime": True,
+                         "duration": float(end - first), "user_audio": None, "messages": dumps(messages)})
         self.stats["rows"] = len(rows)
-        self.stats["invalid_seconds"] = len(self.invalid)
-        self.stats["full_source_seconds"] = self.seconds
-        self.token_stats["raw"] = token_histogram(raw_texts)
-        self.token_stats["code"] = token_histogram(code_texts)
-        self.token_stats["active_code"] = token_histogram(active_texts)
-        self.stats.update({f"code_{k}": v for k, v in self.code_stats.items()})
-        for name, histogram in self.token_stats.items():
-            self.stats.update({f"tokens_{name}_{length}": count for length, count in histogram.items()})
-        return rows
+        self.stats["high_level_operations"] = len(operations)
+        self.stats["video_milliseconds"] = self.duration * 1000
+        return rows, histogram
+
+def convert_cad(job):
+    root, relative, clip_seconds = job
+    task = Path(root) / relative
+    try:
+        metadata = decode_json((task / "metadata.json").read_bytes())
+        description = decode_json((task / "task_desc.json").read_bytes())
+        duration, width, height = probe_video(task / "clip.mp4")
+        duration = min(duration, metadata["total_duration_ms"] / 1000)
+        actions = CodeActions("cad", duration, [{"originX": 0, "originY": 0, "width": width, "height": height}])
+        expected_frame = 0
+        with (task / "frame_events.json").open("rb") as handle:
+            for line in handle:
+                frame = decode_json(line)
+                if frame["frame"] != expected_frame:
+                    raise ValueError("Nonconsecutive CAD frame grid")
+                expected_frame += 1
+                for event in sorted(frame["events"], key=lambda e: e["video_t_ms"]):
+                    if event["type"] == "screen_config" and frame["frame"] == 0:
+                        actions.screen = event["screens"]
+                    actions.add(event, float(event["video_t_ms"]))
+        if expected_frame != metadata["total_frames"]:
+            raise ValueError("CAD frame count differs from metadata")
+        rows, histogram = actions.rows(relative.replace("/", "-"), f"{relative}/clip.mp4",
+                                       description.get("task", ""), clip_seconds)
+        return rows, {"task": relative, "counts": dict(actions.stats),
+                      "token_histogram": histogram}
+    except (ValueError, KeyError, TypeError, OSError) as error:
+        return [], {"task": relative, "error": f"{type(error).__name__}: {error}"}
+
+
+def convert_psai(job):
+    root, record, clip_seconds = job
+    identity = record["unique_data_id"]
+    try:
+        metadata = decode_json(record["metadata"] or "{}")
+        events = decode_json(record["events"] or "[]")
+        timings = metadata.get("obs_record_state_timings") or {}
+        starts = timings.get("OBS_WEBSOCKET_OUTPUT_STARTED") or []
+        stops = timings.get("OBS_WEBSOCKET_OUTPUT_STOPPING") or []
+        if len(starts) != 1 or len(stops) > 1:
+            raise ValueError("Recording start alignment is missing or ambiguous")
+        start = float(starts[0])
+        duration, _, _ = probe_video(Path(root) / record["video_file"])
+        if stops:
+            duration = min(duration, float(stops[0]) - start)
+        if duration <= 0:
+            raise ValueError("Recording has no positive video duration")
+        screen = [{"originX": 0, "originY": 0, "width": metadata["screen_width"], "height": metadata["screen_height"]}]
+        actions = CodeActions("psai", duration, screen)
+        for event in sorted(events, key=lambda e: float(e["time_stamp"])):
+            actions.add(event, (float(event["time_stamp"]) - start) * 1000)
+        rows, histogram = actions.rows(identity, record["video_file"], record["task_name"], clip_seconds)
+        return rows, {"task": identity, "counts": dict(actions.stats),
+                      "token_histogram": histogram}
+    except (ValueError, KeyError, TypeError, OSError) as error:
+        return [], {"task": identity, "error": f"{type(error).__name__}: {error}"}
 
 
 def token_summary(histogram):
     total = sum(histogram.values())
     if not total:
-        return {"seconds": 0}
-    items = sorted(histogram.items())
-    quantiles = {}
-    for label, q in (("p50", .5), ("p90", .9), ("p99", .99), ("max", 1)):
+        return {"windows": 0}
+    tokens = sum(n * c for n, c in histogram.items())
+    summary = {"windows": total, "tokens": tokens, "mean": round(tokens / total, 3),
+               "over50_fraction": round(sum(c for n, c in histogram.items() if n > 50) / total, 6)}
+    for label, quantile in (("p50", .5), ("p90", .9), ("p99", .99), ("max", 1)):
         cumulative = 0
-        for length, count in items:
+        for length, count in sorted(histogram.items()):
             cumulative += count
-            if cumulative >= q * total:
-                quantiles[label] = length
+            if cumulative >= quantile * total:
+                summary[label] = length
                 break
-    token_total = sum(length * count for length, count in items)
-    return {"seconds": total, "tokens": token_total, "mean": round(token_total / total, 3),
-            "over50_fraction": round(sum(c for n, c in items if n > 50) / total, 4), **quantiles}
+    return summary
 
 
 def build(args):
@@ -406,90 +509,81 @@ def build(args):
     if not Path(TOKENIZER_PATH).is_file():
         raise FileNotFoundError(TOKENIZER_PATH)
     tokenizer.cache_clear()
+    os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")
     roots = {s: (args.cad_root if s == "cad" else args.psai_root).resolve() for s in args.sources}
-    outputs = {s: (args.output_dir.resolve() if args.output_dir else root / "parquet")
-               / f"{s}_actions_code.parquet" for s, root in roots.items()}
-    for path in outputs.values():
-        for artifact in (path, path.with_suffix(".yaml"), path.with_suffix(".stats.json")):
-            if artifact.exists():
-                raise FileExistsError(f"Refusing to overwrite {artifact}")
+    for source, root in roots.items():
+        output = (args.output_dir.resolve() if args.output_dir else root / "parquet") / f"{source}_actions_code.parquet"
+        for artifact in (output, output.with_suffix(".yaml"), output.with_suffix(".stats.json")):
+            if artifact.exists() and not args.overwrite:
+                raise FileExistsError(f"Refusing to overwrite {artifact}; pass --overwrite")
     datasets = []
     for source, root in roots.items():
         duplicates = 0
         if source == "cad":
             tasks = sorted(str(p.parent.relative_to(root)) for p in root.glob("*/*/metadata.json"))
-            convert = partial(convert_cad, action_class=CodeActions)
+            convert = convert_cad
         else:
             records = {}
             for p in sorted((root / "data").glob("*.parquet")):
-                for record in pq.read_table(p, columns=[
-                    "unique_data_id", "task_name", "metadata", "events", "video_file",
-                ]).to_pylist():
+                for record in pq.read_table(p, columns=["unique_data_id", "task_name", "metadata", "events", "video_file"]).to_pylist():
                     if record["unique_data_id"] in records:
                         duplicates += 1
                     else:
                         records[record["unique_data_id"]] = record
             tasks = list(records.values())
-            convert = partial(convert_psai, action_class=CodeActions)
+            convert = convert_psai
         if args.limit:
             tasks = tasks[:args.limit]
         if not tasks:
             raise ValueError(f"No tasks in {root}")
-        output = outputs[source]
+        output = (args.output_dir.resolve() if args.output_dir else root / "parquet") / f"{source}_actions_code.parquet"
         output.parent.mkdir(parents=True, exist_ok=True)
-        counts = Counter()
-        histograms = {"raw": Counter(), "code": Counter(), "active_code": Counter()}
+        counts, histogram = Counter(), Counter()
         task_reports = []
         jobs = ((str(root), task, args.clip_seconds) for task in tasks)
-        with output.open("xb") as handle, pq.ParquetWriter(handle, SCHEMA, compression="zstd") as writer:
-            with ProcessPoolExecutor(max_workers=args.workers) as pool:
-                for ordinal, (rows, report) in enumerate(pool.map(convert, jobs, chunksize=1), 1):
-                    task_reports.append(report)
-                    if "error" in report:
-                        counts["skipped_tasks"] += 1
-                    else:
-                        task_counts = report["counts"]
-                        for key in list(task_counts):
-                            if key.startswith("tokens_"):
-                                name, length = key[7:].rsplit("_", 1)
-                                histograms[name][int(length)] += task_counts.pop(key)
-                        counts.update(task_counts)
-                        counts["converted_tasks"] += bool(rows)
-                    if rows:
-                        writer.write_table(pa.Table.from_pylist(rows, schema=SCHEMA))
-                    if ordinal % 25 == 0 or ordinal == len(tasks):
-                        print(json.dumps({"source": source, "tasks": f"{ordinal}/{len(tasks)}",
-                                          "rows": counts["rows"], "code_hours": round(
-                                              counts["code_retained_seconds"] / 3600, 3)}), flush=True)
+        staging = output.with_suffix(f".building-{os.getpid()}.parquet")
+        with staging.open("xb") as handle, pq.ParquetWriter(handle, SCHEMA, compression="zstd") as writer, ProcessPoolExecutor(max_workers=args.workers) as pool:
+            for ordinal, (rows, report) in enumerate(pool.map(convert, jobs, chunksize=1), 1):
+                histogram.update(report.pop("token_histogram", {}))
+                task_reports.append(report)
+                if "error" in report:
+                    counts["skipped_tasks"] += 1
+                else:
+                    counts.update(report["counts"])
+                    counts["converted_tasks"] += bool(rows)
+                if rows:
+                    writer.write_table(pa.Table.from_pylist(rows, schema=SCHEMA))
+                if ordinal % 25 == 0 or ordinal == len(tasks) or "error" in report:
+                    print(dumps({"source": source, "tasks": f"{ordinal}/{len(tasks)}", "rows": counts["rows"],
+                                 "operations": counts["high_level_operations"], "error": report.get("error")}), flush=True)
+        if not counts["converted_tasks"]:
+            raise ValueError(f"No tasks converted for {source}")
         dataset = {"path": str(output), "data_folder": str(root), "data_type": "parquet"}
         datasets.append(dataset)
-        summary = {name: token_summary(h) for name, h in histograms.items()}
-        with output.with_suffix(".yaml").open("x") as handle:
+        metadata = {"datasets": [dataset], "counts": dict(counts), "tokens_per_second": token_summary(histogram),
+                    "tokenizer": TOKENIZER_PATH, "duplicate_tasks_removed": duplicates,
+                    "system_prompt": PROMPT, "rules": {
+                        "format": "merged click, drag, text, key and scroll operations",
+                        "coordinates": "normalized 0-1000 screen coordinates",
+                        "timing": "actions scheduled by start time; final partial window retained",
+                        "gestures": "all buttons and modifier states; overlapping gestures use explicit down/up",
+                        "merging": "continuous typing, nearby same-direction scrolls and repeated clicks",
+                        "filtering": "no gesture or whole-second filtering; cursor sampling absorbed into gestures",
+                        "validation": "source action event coverage checked during conversion",
+                    }, "tasks": task_reports}
+        if pq.ParquetFile(staging).metadata.num_rows != counts["rows"]:
+            raise ValueError("Written parquet row count does not match conversion")
+        yaml_staging = staging.with_suffix(".yaml")
+        stats_staging = staging.with_suffix(".stats.json")
+        with yaml_staging.open("x") as handle:
             yaml.safe_dump({"datasets": [dataset]}, handle, sort_keys=False)
-        with output.with_suffix(".stats.json").open("x") as handle:
-            json.dump({
-                "datasets": [dataset], "counts": dict(counts), "tokens_per_second": summary,
-                "tokenizer": TOKENIZER_PATH, "duplicate_tasks_removed": duplicates,
-                "rules": {
-                    "format": "JavaScript app calls; void 0; for no supported action",
-                    "coordinate_space": "0-1000 absolute; runtime adapter required",
-                    "schedule": "completion second; extra media context includes gesture start",
-                    "gesture_pairing": "same button; reject interleaved or unfinished gestures",
-                    "click": "movement <=3 normalized units; durationMs only for holds >=500ms",
-                    "double_click": "adjacent unmodified left clicks within 350ms in one completion second",
-                    "drag": "left button, no modifiers, endpoints only; maximum duration 10s",
-                    "text": "consecutive printable keys within 350ms and the same second; preserve raw case",
-                    "psai_release_only": "infer a high-level key action at the observed release time",
-                    "psai_control_characters": "decode Ctrl+A-Z control codes while Ctrl is held",
-                    "cad_modifiers": "only verified shift=1 and ctrl=2 bits; exclude other masks",
-                    "scroll": "combine adjacent same-direction events; source magnitude is not UI-calibrated",
-                    "omitted": "cursor-only movement, key-up events, subsecond delays, exact drag trajectory",
-                    "filtering": "invalid source/action seconds excluded; no token truncation",
-                    "baseline": "raw mkxy re-encoded on the same retained labeled seconds",
-                    "runtime_validation": "mock API only; no real desktop execution",
-                }, "tasks": task_reports,
-            }, handle, ensure_ascii=False, indent=2)
-        print(json.dumps({"source": source, "rows": counts["rows"], "tokens_per_second": summary}), flush=True)
+        with stats_staging.open("x") as handle:
+            json.dump(metadata, handle, ensure_ascii=False, indent=2, allow_nan=False)
+        os.replace(staging, output)
+        os.replace(yaml_staging, output.with_suffix(".yaml"))
+        os.replace(stats_staging, output.with_suffix(".stats.json"))
+        print(dumps({"source": source, "output": str(output), "counts": dict(counts),
+                     "tokens_per_second": token_summary(histogram)}), flush=True)
     print(yaml.safe_dump({"datasets": datasets}, sort_keys=False), flush=True)
 
 
@@ -503,4 +597,5 @@ if __name__ == "__main__":
     parser.add_argument("--clip-seconds", type=int, default=60)
     parser.add_argument("--workers", type=int, default=8)
     parser.add_argument("--limit", type=int, default=0)
+    parser.add_argument("--overwrite", action="store_true")
     build(parser.parse_args())

@@ -1,6 +1,6 @@
 import { parse, tokenizer } from "acorn";
 
-const methods = new Set(["click", "drag", "scroll", "pressKey", "typeText", "screenshot"]);
+const methods = new Set(["click", "drag", "scroll", "pressKey", "typeText", "screenshot", "mouseDown", "mouseMove", "mouseUp", "keyDown", "keyUp"]);
 
 function literal(node) {
   if (node.type === "Literal" && !node.regex && !node.bigint) return node.value;
@@ -33,26 +33,33 @@ function text(value, max = 2000) {
 }
 
 function validate(method, args) {
-  const counts = { click: [1, 2], drag: [2], scroll: [3], pressKey: [1], typeText: [1], screenshot: [0] };
+  const counts = { click: [1, 2], drag: [2, 3], scroll: [3, 4], pressKey: [1, 2], typeText: [1], screenshot: [0], mouseDown: [1, 2], mouseMove: [1], mouseUp: [1, 2], keyDown: [1], keyUp: [1] };
   if (!counts[method].includes(args.length)) throw new Error("Wrong argument count for " + method);
-  if (["click", "drag", "scroll"].includes(method)) point(args[0]);
+  if (["click", "drag", "scroll", "mouseDown", "mouseMove", "mouseUp"].includes(method)) point(args[0]);
   if (method === "drag") point(args[1]);
-  if (method === "click" && args[1] !== undefined) {
-    const options = args[1];
+  const optionIndex = { click: 1, drag: 2, scroll: 3, pressKey: 1, mouseDown: 1, mouseUp: 1 }[method];
+  if (optionIndex !== undefined && args[optionIndex] !== undefined) {
+    const options = args[optionIndex];
     if (!options || typeof options !== "object" || Array.isArray(options)) throw new Error("Invalid click options");
     for (const key of Object.keys(options)) {
-      if (!["mouseButton", "clickCount", "key", "durationMs"].includes(key)) throw new Error("Unknown click option: " + key);
+      if (!["mouseButton", "clickCount", "key", "durationMs", "modifiers", "path", "repeat"].includes(key)) throw new Error("Unknown action option: " + key);
     }
-    if (options.mouseButton !== undefined && !["left", "middle", "right"].includes(options.mouseButton)) throw new Error("Unsupported mouse button");
-    if (options.clickCount !== undefined && ![1, 2, 3].includes(options.clickCount)) throw new Error("clickCount must be 1, 2 or 3");
-    if (options.durationMs !== undefined && (!Number.isInteger(options.durationMs) || options.durationMs < 0 || options.durationMs > 5000)) throw new Error("durationMs must be between 0 and 5000");
+    if (options.mouseButton !== undefined && !["left", "middle", "right", "back", "forward"].includes(options.mouseButton)) throw new Error("Unsupported mouse button");
+    if (options.clickCount !== undefined && (!Number.isInteger(options.clickCount) || options.clickCount < 1)) throw new Error("clickCount must be positive");
+    if (options.repeat !== undefined && (method !== "pressKey" || !Number.isInteger(options.repeat) || options.repeat < 1)) throw new Error("repeat requires a positive key repeat count");
+    if (options.durationMs !== undefined && (!Number.isInteger(options.durationMs) || options.durationMs < 0)) throw new Error("durationMs must be non-negative");
+    if (options.modifiers !== undefined && (!Number.isInteger(options.modifiers) || options.modifiers < 0 || options.modifiers > 15)) throw new Error("Unsupported native modifier mask");
+    if (options.path !== undefined) {
+      if (method !== "drag" || !Array.isArray(options.path)) throw new Error("path requires a drag waypoint array");
+      options.path.forEach(point);
+    }
     if (options.key !== undefined) text(options.key, 100);
   }
   if (method === "scroll") {
     if (!["up", "down", "left", "right"].includes(args[1])) throw new Error("Invalid scroll direction");
-    if (!Number.isInteger(args[2]) || args[2] < 1 || args[2] > 30) throw new Error("Scroll amount is 1-30 wheel ticks");
+    if (typeof args[2] !== "number" || !Number.isFinite(args[2]) || args[2] <= 0) throw new Error("Scroll amount must be positive");
   }
-  if (method === "pressKey") text(args[0], 100);
+  if (["pressKey", "keyDown", "keyUp"].includes(method)) text(args[0], 100);
   if (method === "typeText") text(args[0]);
 }
 
