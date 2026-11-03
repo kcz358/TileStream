@@ -542,7 +542,10 @@ def _preprocess(
         except RuntimeError as exc:
             if (
                 "no canvases produced" in str(exc)
-                and args["group_size"] == args["images_per_group"]
+                and (
+                    args["group_size"] == args["images_per_group"]
+                    or args["grouping_mode"] == "readiness"
+                )
             ):
                 return _preprocess_short_full_video(path, args)
             try:
