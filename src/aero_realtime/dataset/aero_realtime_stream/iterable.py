@@ -5,8 +5,10 @@ from __future__ import annotations
 
 import json
 import math
+import multiprocessing as mp
 import os
 import random
+import signal
 from dataclasses import dataclass
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
@@ -263,7 +265,6 @@ def preprocess_video(
     end: Optional[float] = None,
 ):
     import numpy as np
-    from codec_video_prep import run_preinfer_memory
 
     if not math.isfinite(start) or start < 0 or (
         end is not None and (not math.isfinite(end) or end <= start)
@@ -297,7 +298,7 @@ def preprocess_video(
     if mode not in ("select", "merge"):
         raise ValueError("codec mode must be select or merge")
     if mode == "merge":
-        from codec_video_prep import CodecMergeConfig
+        from codec_video_prep import CodecMergeConfig, run_preinfer_memory
 
         if (codec["patch"], codec["block_size"]) != (16, 2):
             raise ValueError("codec merge mode requires patch_size=16 and block_size=2")
@@ -315,10 +316,7 @@ def preprocess_video(
         result = run_preinfer_memory(video_path, merge_config=merge_config, **sampling)
         codec["images_per_group"] = merge_config.images_per_group
     else:
-        try:
-            result = run_preinfer_memory(video_path, **codec)
-        except RuntimeError:
-            result = run_preinfer_memory(video_path, **{**codec, "disable_target_only": True})
+        result = _run_select_in_subprocess(video_path, codec, config)
 
     grid_h, grid_w = (int(value) for value in result.summary["hb_wb"])
     frame_ids = [int(value) for value in result.frame_ids.tolist()]
@@ -350,6 +348,64 @@ def preprocess_video(
         block_size=int(codec["block_size"]),
     )
     return _slice_sparse_video(sparse, start, clip_end)
+
+
+def _run_select_in_subprocess(video_path: str, codec: Dict[str, Any], config: Dict[str, Any]):
+    timeout = float(config.get("timeout_sec", 1800.0))
+    if timeout <= 0:
+        raise ValueError("codec timeout_sec must be positive")
+    context = mp.get_context("fork")
+    receive, send = context.Pipe(duplex=False)
+    process = context.Process(target=_run_select_worker, args=(send, video_path, codec))
+    parent_process = context.current_process()
+    was_daemon = parent_process.daemon
+    parent_process.daemon = False
+    try:
+        process.start()
+    finally:
+        parent_process.daemon = was_daemon
+    send.close()
+    previous_handler = signal.getsignal(signal.SIGCHLD)
+    signal.signal(signal.SIGCHLD, signal.SIG_DFL)
+    try:
+        if not receive.poll(timeout):
+            process.terminate()
+            process.join()
+            raise RuntimeError(f"codec select timed out after {timeout:g}s")
+        try:
+            status, payload = receive.recv()
+        except EOFError as error:
+            process.join()
+            raise RuntimeError(
+                f"codec select worker exited with code {process.exitcode}"
+            ) from error
+    finally:
+        receive.close()
+        process.join()
+        signal.signal(signal.SIGCHLD, previous_handler)
+    if process.exitcode is None:
+        raise RuntimeError("codec select did not exit")
+    if process.exitcode != 0:
+        raise RuntimeError(f"codec select worker exited with code {process.exitcode}")
+    if status == "error":
+        raise RuntimeError(f"codec select failed: {payload}")
+    return payload
+
+
+def _run_select_worker(send, video_path: str, codec: Dict[str, Any]):
+    from codec_video_prep import run_preinfer_memory
+
+    try:
+        try:
+            result = run_preinfer_memory(video_path, **codec)
+        except RuntimeError:
+            result = run_preinfer_memory(video_path, **{**codec, "disable_target_only": True})
+    except BaseException as error:
+        send.send(("error", f"{type(error).__name__}: {error}"))
+    else:
+        send.send(("ok", result))
+    finally:
+        send.close()
 
 
 def _slice_sparse_video(sparse, clip_start: float, clip_end: Optional[float]):
