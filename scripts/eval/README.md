@@ -15,6 +15,20 @@ Individual task groups are `videomme`, `lvbench`, `videomme_v2`, `timelens`,
 and `jumpscore`. Select a subset with
 `'eval_config.task.names=[videomme,lvbench]'`.
 
+## Omni benchmarks
+
+Use `task=worldsense` for the LMMs-Eval WorldSense task and `task=dailyomni`
+for Daily-Omni. Both answer after streaming the full video and audio; Daily-Omni
+uses the official prompt and choice-letter parser with the released WAV audio.
+
+```bash
+source /frankweiliu/kckczhang/.cache/eval_cache_env.sh
+NPROC=8 BATCH=1 scripts/eval/run_dp.sh "$AERO_MODEL_PATH" worldsense
+NPROC=8 BATCH=1 scripts/eval/run_dp.sh "$AERO_MODEL_PATH" dailyomni
+```
+
+Media is cached under `$HF_HOME/WorldSense` and `$HF_HOME/Daily-Omni`.
+
 ## Native Qwen with vLLM
 
 Use `backend=qwen_vllm` for native Qwen3.5 inference over the same task prompts,

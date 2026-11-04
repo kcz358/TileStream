@@ -1,0 +1,27 @@
+dataset_path: liarliar/Daily-Omni
+dataset_kwargs:
+  revision: bf5a6ee4c829510b7a14869e3104efeafc330b07
+  data_files: qa.json
+  cache_dir: Daily-Omni
+  video: true
+class: !function aero_realtime.eval.tasks.dailyomni.sandbox.DailyOmniTask
+task: dailyomni
+test_split: train
+output_type: generate_until
+doc_to_visual: !function aero_realtime.eval.tasks.dailyomni.utils.doc_to_visual
+doc_to_text: !function aero_realtime.eval.tasks.dailyomni.utils.doc_to_text
+doc_to_target: Answer
+process_results: !function aero_realtime.eval.tasks.dailyomni.utils.process_results
+
+generation_kwargs:
+  max_new_tokens: 10
+  temperature: 0
+  do_sample: false
+
+metric_list:
+  - metric: dailyomni_accuracy
+    aggregation: !function aero_realtime.eval.tasks.dailyomni.utils.aggregate_results
+    higher_is_better: true
+
+metadata:
+  version: 1.0
