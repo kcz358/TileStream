@@ -1,0 +1,50 @@
+:root { color-scheme: light; font-family: Arial, sans-serif; color: #252927; background: #f6f7f8; }
+* { box-sizing: border-box; letter-spacing: 0; }
+body { margin: 0; }
+header { min-height: 66px; padding: 16px 28px; display: flex; gap: 18px; align-items: center; border-bottom: 1px solid #dce0e2; background: #fff; flex-wrap: wrap; }
+h1 { font-size: 20px; margin: 0; font-weight: 600; }
+.secondary { color: #686e70; font-size: 13px; overflow-wrap: anywhere; }
+#model { flex: 1; }
+#status { font-size: 13px; color: #176846; font-weight: 600; }
+main { max-width: 1600px; padding: 24px 28px; margin: 0 auto; }
+.toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 14px; margin-bottom: 20px; }
+button, input { font: inherit; font-size: 14px; }
+button { min-height: 38px; display: inline-flex; gap: 8px; align-items: center; justify-content: center; padding: 8px 12px; border: 1px solid #cbd1d4; border-radius: 5px; background: #fff; color: inherit; cursor: pointer; }
+button:disabled { cursor: default; opacity: .45; }
+button:hover:not(:disabled) { background: #edf1f2; }
+button.primary { background: #196a49; border-color: #196a49; color: #fff; }
+button.primary:hover:not(:disabled) { background: #14563c; }
+button svg { width: 16px; height: 16px; flex: 0 0 16px; }
+label { display: flex; align-items: center; gap: 8px; font-size: 13px; color: #5c6569; }
+input { padding: 9px 10px; border: 1px solid #cbd1d4; border-radius: 4px; background: #fff; min-width: 0; }
+input[type=number] { width: 92px; }
+.segmented { display: flex; gap: 0; }
+.segmented button { border-radius: 0; }
+.segmented button:first-child { border-radius: 5px 0 0 5px; }
+.segmented button:last-child { border-radius: 0 5px 5px 0; border-left: 0; }
+.segmented button[aria-pressed=true] { background: #e8eef0; color: #20586f; font-weight: 600; }
+.workspace { display: grid; grid-template-columns: minmax(0, 1.65fr) minmax(280px, 1fr); gap: 26px; }
+section { min-width: 0; }
+.video-stage { position: relative; width: 100%; aspect-ratio: 16 / 9; background: #101211; }
+video { display: block; width: 100%; height: 100%; object-fit: contain; }
+#caption { position: absolute; bottom: 56px; left: 6%; right: 6%; color: #fff; text-align: center; font-size: 20px; line-height: 1.4; text-shadow: 0 1px 3px #000; pointer-events: none; overflow-wrap: anywhere; }
+#caption:not(:empty) { background: #000b; padding: 8px 12px; }
+.media-meta { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px; margin: 12px 0 20px; font-size: 13px; color: #62696d; overflow-wrap: anywhere; }
+.metrics { display: flex; flex-wrap: wrap; gap: 12px 20px; font-size: 12px; color: #656e72; }
+.metrics strong { color: #252927; font-weight: 500; font-variant-numeric: tabular-nums; }
+progress { width: 100%; height: 5px; border: 0; margin-top: 12px; accent-color: #277752; }
+progress::-webkit-progress-bar { background: #dce3e6; }
+progress::-webkit-progress-value { background: #277752; }
+#text-form { display: flex; gap: 8px; margin-top: 22px; }
+#text { flex: 1; }
+.tabs { display: flex; border-bottom: 1px solid #d4dadd; gap: 20px; }
+.tabs button { border: 0; border-radius: 0; background: transparent; color: #6c7478; border-bottom: 2px solid transparent; padding: 10px 0; }
+.tabs button[aria-selected=true] { color: #225b73; border-bottom-color: #225b73; }
+.transcript { height: min(66vh, 700px); overflow-y: auto; padding-top: 4px; }
+.caption-row { display: grid; grid-template-columns: 46px minmax(0, 1fr); gap: 12px; padding: 16px 0; border-bottom: 1px solid #e0e4e6; font-size: 14px; line-height: 1.6; overflow-wrap: anywhere; }
+.caption-time { color: #768084; font-size: 12px; font-variant-numeric: tabular-nums; }
+.caption-row.active .caption-time { color: #196a49; }
+#error { background: #fce9e7; color: #973831; border-left: 3px solid #b95047; padding: 12px 16px; font-size: 14px; overflow-wrap: anywhere; }
+[hidden] { display: none !important; }
+@media (max-width: 820px) { .workspace { grid-template-columns: 1fr; gap: 24px; } header { padding: 16px; gap: 10px; } main { padding: 18px 16px; } #model { flex-basis: 100%; order: 3; } .transcript { height: 340px; } #caption { font-size: 16px; bottom: 42px; } }
+@media (max-width: 420px) { .toolbar { gap: 10px; } input[type=number] { width: 72px; } button { min-height: 42px; } .metrics { gap: 10px 16px; } #caption { font-size: 14px; bottom: 38px; } #text { font-size: 16px; } }

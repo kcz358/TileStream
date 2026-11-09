@@ -52,11 +52,6 @@ eval = [
     "vllm @ git+https://github.com/kcz358/vllm.git@feat/aero-realtime",
 ]
 
-# Note: the streaming Qwen3-TTS package is intentionally NOT listed here. It must
-# be installed in a separate environment because it pins a different
-# transformers/torch stack than the Aero (vLLM) environment. See the
-# "Streaming text-to-speech (optional)" section in README.md.
-
 [tool.setuptools.packages.find]
 where = ["src"]
 include = ["*"]
@@ -70,6 +65,7 @@ aero_realtime = [
     "configs/backend/*.yaml",
     "configs/task/*.yaml",
     "eval/tasks/*/*.yaml",
+    "online/static/*",
 ]
 
 [tool.wheel]

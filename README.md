@@ -45,85 +45,27 @@ The training image contains the `aero-realtime` branch of LMMs-Engine under
 `/scratch/lmms-engine`. Docker build definitions are available in
 `docker/Dockerfile.inference` and `docker/Dockerfile.train`.
 
-## Examples (legacy `vllm-omni`)
+## Online Demo
 
-The scripts in this section run the original `vllm-omni` Aero path and are kept
-for reference only. Current inference and evaluation run on the Aero vLLM fork
-instead; see [Evaluation](#evaluation).
-
-### Offline video demo
-
-Run the bundled 60-second video through the realtime engine. The script feeds
-80-ms audio chunks and 1-fps video frames in timestamp order and writes the
-per-interval outputs to `results/offline_demo.jsonl`.
+The proactive streaming-caption demo uses the Aero vLLM fork directly. It
+keeps one resumable inference request per session, accepts one-second audio
+and video windows, and lets the model choose silence or a text rate each
+second. It does not require `vllm-omni` or TTS.
 
 ```bash
-python examples/offline/demo.py \
-  --model kcz358/aero-realtime-4B \
-  --deploy-config /path/to/vllm-omni/vllm_omni/deploy/aero_realtime.yaml
+CUDA_VISIBLE_DEVICES=0 .venv-eval/bin/python -m aero_realtime.online \
+  --model "$AERO_MODEL" --video assets/demo.mp4 \
+  --fps 8 --max-model-len 262144 --port 8090
 ```
 
-Pass `--video /path/to/video.mp4` to use another video. Add
-`--tensor-parallel-size N` when the model should span multiple GPUs.
+Set `AERO_MODEL` to your `aero_realtime_stream` checkpoint or model ID. Open
+`http://127.0.0.1:8090`, select video or camera input, and choose the fixed FPS
+before starting. Use `--parquet PATH --data-folder PATH` instead of `--video` to
+select a caption dataset, or `--video PATH` for a standalone video. Input
+stops before the expanded multimodal context would exceed the token limit.
 
-### Online WebSocket demo
-
-Start the online server in the first terminal. It keeps one Aero generation
-session alive and accepts chunkwise audio/video input over WebSocket.
-
-```bash
-python examples/online/server.py \
-  --model kcz358/aero-realtime-4B \
-  --deploy-config /path/to/vllm-omni/vllm_omni/deploy/aero_realtime.yaml \
-  --port 8090
-```
-
-In a second terminal, stream the bundled video at its original wall-clock rate:
-
-```bash
-python examples/online/client.py --video assets/demo.mp4
-```
-
-Use `--url ws://HOST:8090/v1/aero/realtime` when the server runs remotely.
-For B200 inference, add `--mm-encoder-attn-backend TRITON_ATTN` to the server
-command.
-
-Interactive 4B outputs, including seekable video, chunked audio waveforms, and
-per-slot silence/lexical predictions, are available on the
-[project website](https://kcz358.github.io/aero-realtime/). You can also try the
-model directly in this [HF Space demo](https://huggingface.co/spaces/kcz358/aero-realtime-demo).
-
-#### Streaming text-to-speech (optional)
-
-The online demo can forward each generated Aero text token to a streaming
-Qwen3-TTS service so that audio is synthesized as the text arrives (partial
-text -> partial audio).
-
-This TTS package is **not** part of `aero-realtime` and must be installed in its
-**own separate environment**. Do not add it to the Aero environment: it pins a
-different `transformers`/`torch` stack (e.g. `transformers>=4.57.3`) that would
-conflict with the Aero (vLLM) environment (`transformers==5.8.1`).
-
-```bash
-# Create and use a dedicated environment for the TTS service.
-python -m venv .venv-tts && source .venv-tts/bin/activate
-
-# Install the streaming Qwen3-TTS fork (adds partial text -> partial audio,
-# i.e. create_text_token_stream()).
-pip install "qwen-tts @ git+https://github.com/kcz358/Qwen3-TTS-streaming.git@main"
-```
-
-Start the server from that dedicated environment (in its own terminal):
-
-```bash
-python examples/online/tts_server.py \
-  --model /path/to/Qwen3-TTS-12Hz-0.6B-CustomVoice \
-  --device cuda:1 --port 8091 --emit-every-frames 1
-```
-
-Then run the Aero client from the Aero environment and point it at the TTS
-server with `--tts-url ws://HOST:8091/v1/tts/stream`. See
-`examples/online/README.md` for the protocol and the TTS lag/RTF benchmark.
+See [examples/online/README.md](examples/online/README.md) for caption dataset
+options, camera requirements, and the WebSocket protocol.
 
 ## Training
 
