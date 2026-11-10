@@ -59,6 +59,16 @@ def _build_model(config: dict[str, Any]):
             "max_tokens": config.get("max_tokens", 128),
             "enable_thinking": config.get("enable_thinking", False),
         }
+    elif name == "minicpmo_vllm":
+        from aero_realtime.eval.models.minicpmo_vllm import MiniCPMOVLLMModel
+
+        model_class = MiniCPMOVLLMModel
+        extra = {
+            "max_tokens": config.get("max_tokens", 128),
+            "enable_thinking": config.get("enable_thinking", False),
+            "system_prompt": config.get("system_prompt", ""),
+            "frame_limit": config.get("frame_limit"),
+        }
     elif name == "mage_transformers":
         from aero_realtime.eval.models.mage_transformers import MageTransformersModel
 

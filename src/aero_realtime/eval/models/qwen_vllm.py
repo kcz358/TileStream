@@ -21,6 +21,22 @@ class QwenVideo:
     metadata: dict[str, Any]
 
 
+def subsample_video(video: QwenVideo, limit: int | None) -> QwenVideo:
+    """Keep at most ``limit`` frames, uniformly spaced over the decoded ones."""
+    total = len(video.frame_pts)
+    if limit is None or total <= limit:
+        return video
+    keep = np.linspace(0, total - 1, limit).round().astype(int)
+    return QwenVideo(
+        frames=video.frames[keep],
+        frame_pts=[video.frame_pts[i] for i in keep],
+        metadata={
+            **video.metadata,
+            "frames_indices": [video.metadata["frames_indices"][i] for i in keep],
+        },
+    )
+
+
 class QwenVLLMModel(AeroStreamModel):
     """Native Qwen video inference over the existing stream task interface."""
 

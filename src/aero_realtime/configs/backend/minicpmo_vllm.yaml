@@ -1,0 +1,15 @@
+# @package eval_config.backend
+defaults:
+  - qwen_vllm
+  - _self_
+
+name: minicpmo_vllm
+model: /frankweiliu/kckczhang/checkpoints/MiniCPM-o-4_5-vllm
+max_model_len: 40960
+max_num_batched_tokens: 40960
+limit_mm_per_prompt:
+  image: 256
+  audio: 256
+  video: 0
+system_prompt: ""
+frame_limit: 128
