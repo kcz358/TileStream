@@ -77,6 +77,15 @@ def _build_model(config: dict[str, Any]):
             "max_tokens": config.get("max_tokens", 128),
             "frame_limit": config.get("frame_limit"),
         }
+    elif name == "onevision2_vllm":
+        from aero_realtime.eval.models.onevision2_vllm import OneVision2VLLMModel
+
+        model_class = OneVision2VLLMModel
+        extra = {
+            "max_tokens": config.get("max_tokens", 128),
+            "codec_max_pixels": config.get("codec_max_pixels", 150000),
+            "codec_cache_dir": config["codec_cache_dir"],
+        }
     elif name == "mage_transformers":
         from aero_realtime.eval.models.mage_transformers import MageTransformersModel
 

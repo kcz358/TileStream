@@ -1,0 +1,11 @@
+# @package eval_config.backend
+defaults:
+  - qwen_vllm
+  - _self_
+
+name: onevision2_vllm
+model: /frankweiliu/kckczhang/checkpoints/LLaVA-OneVision-2-8B-Instruct
+max_model_len: 32768
+max_num_batched_tokens: 32768
+codec_max_pixels: 150000
+codec_cache_dir: /frankweiliu/kckczhang/.cache/onevision2_codec
