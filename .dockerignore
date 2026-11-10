@@ -10,7 +10,7 @@ temp/
 *.egg-info/
 docker/wheels/*
 !docker/wheels/*.whl
-!docker/wheels/vllm-aero333339b94.tar.gz
+!docker/wheels/vllm-aero.tar.gz
 !docker/wheels/torch2.11-cu130/
 !docker/wheels/torch2.11-cu130/*.whl
 !docker/wheels/torch2.12-cu130/
