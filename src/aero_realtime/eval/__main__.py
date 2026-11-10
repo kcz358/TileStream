@@ -69,6 +69,14 @@ def _build_model(config: dict[str, Any]):
             "system_prompt": config.get("system_prompt", ""),
             "frame_limit": config.get("frame_limit"),
         }
+    elif name == "internvl_vllm":
+        from aero_realtime.eval.models.internvl_vllm import InternVLVLLMModel
+
+        model_class = InternVLVLLMModel
+        extra = {
+            "max_tokens": config.get("max_tokens", 128),
+            "frame_limit": config.get("frame_limit"),
+        }
     elif name == "mage_transformers":
         from aero_realtime.eval.models.mage_transformers import MageTransformersModel
 

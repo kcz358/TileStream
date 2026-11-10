@@ -1,0 +1,10 @@
+# @package eval_config.backend
+defaults:
+  - qwen_vllm
+  - _self_
+
+name: internvl_vllm
+model: /frankweiliu/kckczhang/checkpoints/InternVL3_5-8B
+max_model_len: 40960
+max_num_batched_tokens: 40960
+frame_limit: 128
