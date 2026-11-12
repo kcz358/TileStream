@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import queue
+import sys
 import threading
 from collections.abc import Iterable, Iterator
 from typing import Any
@@ -149,6 +150,16 @@ class Task(ConfigurableTask):
             samples.append(sample)
         return samples
 
+    def _build_or_skip(self, unit_id: int, model) -> list[StreamSample] | None:
+        try:
+            return self.build(unit_id, model)
+        except Exception as exc:  # noqa: BLE001 - one bad video must not end the run
+            print(
+                f"[aero-eval] skip {self.config.task} unit {unit_id}: {type(exc).__name__}: {exc}",
+                file=sys.stderr, flush=True,
+            )
+            return None
+
     def _prefetch_units(
         self,
         unit_ids: list[int],
@@ -182,7 +193,7 @@ class Task(ConfigurableTask):
                     unit_id = next(remaining, None)
                     if unit_id is None:
                         break
-                    pending.append((unit_id, executor.submit(self.build, unit_id, model)))
+                    pending.append((unit_id, executor.submit(self._build_or_skip, unit_id, model)))
                 while pending and not stop.is_set():
                     unit_id, future = pending.popleft()
                     try:
@@ -197,7 +208,7 @@ class Task(ConfigurableTask):
                             continue
                     nxt = next(remaining, None)
                     if nxt is not None:
-                        pending.append((nxt, executor.submit(self.build, nxt, model)))
+                        pending.append((nxt, executor.submit(self._build_or_skip, nxt, model)))
             finally:
                 executor.shutdown(wait=False, cancel_futures=True)
 
@@ -240,13 +251,16 @@ class Task(ConfigurableTask):
                 unit_ids, model, max_prefetch=factor * size, workers=workers
             )
         else:
-            stream = ((unit_id, self.build(unit_id, model)) for unit_id in unit_ids)
+            stream = ((unit_id, self._build_or_skip(unit_id, model)) for unit_id in unit_ids)
 
         bar = progress(total=len(unit_ids), desc=str(self.config.task))
         samples: list[StreamSample] = []
         spans: list[tuple[int, int, int]] = []
         chunk: list[int] = []
         for unit_id, unit_samples in stream:
+            if unit_samples is None:
+                bar.update(1)
+                continue
             spans.append((unit_id, len(samples), len(samples) + len(unit_samples)))
             samples.extend(unit_samples)
             chunk.append(unit_id)
