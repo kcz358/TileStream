@@ -59,6 +59,16 @@ def _build_model(config: dict[str, Any]):
             "max_tokens": config.get("max_tokens", 128),
             "enable_thinking": config.get("enable_thinking", False),
         }
+    elif name == "qwen3_omni_vllm":
+        from aero_realtime.eval.models.qwen3_omni_vllm import Qwen3OmniVLLMModel
+
+        model_class = Qwen3OmniVLLMModel
+        extra = {
+            "max_tokens": config.get("max_tokens", 128),
+            "enable_thinking": config.get("enable_thinking", False),
+            "enable_audio": config.get("enable_audio", True),
+            "frame_limit": config.get("frame_limit"),
+        }
     elif name == "minicpmo_vllm":
         from aero_realtime.eval.models.minicpmo_vllm import MiniCPMOVLLMModel
 

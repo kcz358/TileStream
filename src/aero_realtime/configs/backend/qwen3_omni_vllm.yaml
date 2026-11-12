@@ -1,0 +1,22 @@
+# @package eval_config.backend
+defaults:
+  - qwen_vllm
+  - _self_
+
+name: qwen3_omni_vllm
+model: /frankweiliu/kckczhang/checkpoints/Qwen3-Omni-30B-A3B-Instruct-chat-template
+limit_mm_per_prompt:
+  video: 1
+  audio: 1
+  image: 0
+enable_audio: true
+enable_thinking: true
+frame_limit: null
+max_model_len: 131072
+max_num_batched_tokens: 32768
+engine_kwargs:
+  hf_overrides:
+    thinker_config:
+      text_config:
+        max_position_embeddings: 131072
+gpu_memory_utilization: 0.9

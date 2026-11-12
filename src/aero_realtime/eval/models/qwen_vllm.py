@@ -132,6 +132,9 @@ class QwenVLLMModel(AeroStreamModel):
             "mm_processor_kwargs": {"do_resize": False, "do_sample_frames": False},
         }
 
+    def _window_content(self) -> list[dict]:
+        return [{"type": "video"}]
+
     def generate(self, samples: list[StreamSample]) -> list[StreamSampleOutput]:
         if not samples:
             return []
@@ -155,7 +158,7 @@ class QwenVLLMModel(AeroStreamModel):
                     cursors[index] += 1
                     if not text:
                         continue
-                    content = [{"type": "video"}] if len(messages[index]) == 1 else []
+                    content = self._window_content() if len(messages[index]) == 1 else []
                     content.append({"type": "text", "text": text})
                     messages[index].append({"role": "user", "content": content})
                     requests.append(self._request(sample, second, messages[index]))
