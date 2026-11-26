@@ -1,34 +1,12 @@
 # Training
 
-The configs reproduce the two-stage 4B run:
-
-- `stage1.yaml`: 4,000 steps on the broad realtime/video mixture.
-- `stage2.yaml`: 2,000 steps on the focused realtime and Ego4D mixture.
-
-They require the main branch of LMMs-Engine and an existing training
-environment. Set `AERO_WORKSPACE` to a directory with this layout:
-
-```text
-$AERO_WORKSPACE/
-├── data/
-│   ├── LLaVA-Video-178K/
-│   ├── Livecc_sft/
-│   ├── EgoIT-99K/
-│   └── qaego4d/
-├── pretrained_models/
-│   └── aero_realtime_qwen3_vl_4b_q2a_q3o_init/
-└── output/
-```
-
-Launch one stage at a time:
+TileStream reuses LMMs-Engine training with on-the-fly codec video and audio
+preprocessing. Set `TILESTREAM_WORKSPACE` to the root containing the data and
+initial checkpoint paths in `stream_fp8.yaml`.
 
 ```bash
-export AERO_WORKSPACE=/path/to/aero-workspace
-bash scripts/train/launch.sh stage1
-
-# Merge the final Stage 1 FSDP checkpoint, then:
-export AERO_STAGE1_MODEL=/path/to/merged-stage1
-bash scripts/train/launch.sh stage2
+export TILESTREAM_WORKSPACE=/path/to/tilestream-workspace
+bash scripts/train/launch.sh tilestream
 ```
 
 Set `NGPUS` to override the default of 8.
@@ -40,37 +18,19 @@ torchrun's per-rank `stdout.log`/`stderr.log` files. Only global rank 0 is shown
 in the console. For multi-node runs, set the same `RUN_TIMESTAMP` on every node
 to group their logs under the same run directory.
 
-## Aero Realtime Codec (debug)
-
-The codec pipeline replaces dense video frames with codec-selected sparse
-patches restored to their original frame and spatial coordinates.
-
-Training reads source parquet rows and runs the codec and audio extraction on
-the fly, keeping sparse patches in memory.
-
-### 1. Prepare the initialized 8B checkpoint
+## Initialization
 
 ```bash
-.venv/bin/python scripts/models/prepare_aero_realtime_codec.py \
-  --vision_model /sn-post/kckczhang/checkpoints/Qwen3-VL-8B-Instruct \
-  --qwen2_audio_model /sn-post/kckczhang/checkpoints/Qwen2-Audio-7B-Instruct \
-  --qwen3_omni_model /sn-post/kckczhang/checkpoints/Qwen3-Omni-30B-A3B-Instruct \
-  --output_dir /sn-post/kckczhang/checkpoints/aero-realtime-codec-8B-init
+.venv/bin/python scripts/models/prepare_tilestream.py \
+  --vision_model /path/to/Qwen3-VL-8B-Instruct \
+  --backbone_family qwen3_vl \
+  --qwen2_audio_model /path/to/Qwen2-Audio-7B-Instruct \
+  --output_dir "$TILESTREAM_WORKSPACE/pretrained_models/tilestream-qwen3-vl-8B-init"
 ```
 
-### 2. Run the 10-step debug training
+For a separate experiment configuration:
 
 ```bash
-bash scripts/train/launch.sh codec
-```
-
-To use an experiment config outside `scripts/train`, pass its path before any
-Hydra overrides:
-
-```bash
-bash scripts/train/launch.sh codec temp/configs/experiment.yaml \
+bash scripts/train/launch.sh tilestream /path/to/experiment.yaml \
   trainer_args.max_steps=100
 ```
-
-Eight GPUs, balanced packing, bf16, gradient checkpointing, 10 steps, no
-checkpoint saving, no reporting, Liger and RMPad enabled.

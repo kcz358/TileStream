@@ -75,16 +75,8 @@ torchrun_dist() {
 }
 
 case "${STAGE}" in
-    stage1|stage2)
-        : "${AERO_WORKSPACE:?Set AERO_WORKSPACE to the directory containing data/, pretrained_models/, and output/}"
-        if [[ "${STAGE}" == "stage2" ]]; then
-            : "${AERO_STAGE1_MODEL:?Set AERO_STAGE1_MODEL to the merged Stage 1 checkpoint}"
-        fi
-        TRAIN_MODULE="lmms_engine.launch.cli"
-        run_training "$@"
-        ;;
-    codec|codec_debug)
-        CONFIG_NAME="codec_debug"
+    tilestream|stream_fp8|codec|codec_debug)
+        CONFIG_NAME="stream_fp8"
         if [[ $# -gt 0 && ( "$1" == *.yaml || "$1" == *.yml ) ]]; then
             CONFIG_FILE="$(realpath "$1")"
             if [[ ! -f "${CONFIG_FILE}" ]]; then
@@ -96,12 +88,11 @@ case "${STAGE}" in
             CONFIG_NAME="${CONFIG_NAME%.*}"
             shift
         fi
-        TRAIN_MODULE="aero_realtime.train"
+        TRAIN_MODULE="tilestream.train"
         run_training "$@"
         ;;
     *)
-        echo "Usage: AERO_WORKSPACE=/path/to/workspace $0 {stage1|stage2} [overrides...]" >&2
-        echo "       $0 codec [CONFIG.yaml] [overrides...]" >&2
+        echo "Usage: $0 tilestream [CONFIG.yaml] [overrides...]" >&2
         echo "" >&2
         echo "Multi-node: set WORLD_SIZE=<nodes> RANK=<node_index> MASTER_ADDR=<host0> \\" >&2
         echo "            MASTER_PORT=<port> GPU_NUM_PER_NODE=<gpus> on every node." >&2
