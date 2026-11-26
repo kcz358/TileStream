@@ -29,6 +29,29 @@ NPROC=8 BATCH=1 scripts/eval/run_dp.sh "$AERO_MODEL_PATH" dailyomni
 
 Media is cached under `$HF_HOME/WorldSense` and `$HF_HOME/Daily-Omni`.
 
+## Audio-clocked Aero Realtime
+
+Use `backend=aero_realtime_vllm` for the older `aero_realtime` checkpoints.
+Inference follows vLLM's `aero_realtime/offline.py` training-aligned mode:
+Video and audio are combined into one prefill with `rt_pad` feedback; no
+tokens are generated during the media prefix. The QA tail generates one
+answer token per 80 ms silent audio chunk. Task prompts and scoring stay
+unchanged.
+
+```bash
+source /frankweiliu/kckczhang/.cache/eval_cache_env.sh
+export HF_HOME=/sn-post/kckczhang/.cache/huggingface
+CODEC_CACHE=/frankweiliu/kckczhang/.cache/aero_codec_eval NPROC=8 BATCH=1 \
+  scripts/eval/run_dp.sh \
+  /frankweiliu/kckczhang/output/aero_realtime_vl4b_128frames_128k/checkpoint-2000-merged \
+  ovobench backend=aero_realtime_vllm
+```
+
+The default full-frame codec settings match the existing `e9a29c32` cache.
+Cached frames are restored and uniformly limited to 128; sparse select/merge
+patches are not used as dense video. A cache miss uses existing preprocessing.
+`eval_config.backend.max_tokens` controls the answer budget (default 128).
+
 ## Native Qwen with vLLM
 
 Use `backend=qwen_vllm` for native Qwen3.5 inference over the same task prompts,

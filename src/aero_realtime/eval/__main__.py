@@ -51,7 +51,15 @@ def _build_model(config: dict[str, Any]):
     name = config.get("name", "aero_stream_vllm")
     model_class = AeroStreamModel
     extra = {}
-    if name == "qwen_vllm":
+    if name == "aero_realtime_vllm":
+        from aero_realtime.eval.models.aero_realtime_vllm import AeroRealtimeVLLMModel
+
+        model_class = AeroRealtimeVLLMModel
+        extra = {
+            "max_tokens": config.get("max_tokens", 128),
+            "frame_limit": config.get("frame_limit", 128),
+        }
+    elif name == "qwen_vllm":
         from aero_realtime.eval.models.qwen_vllm import QwenVLLMModel
 
         model_class = QwenVLLMModel

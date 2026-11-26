@@ -5,10 +5,14 @@ from __future__ import annotations
 
 from typing import Any
 
-__all__ = ["AeroStreamModel", "QwenVLLMModel", "StreamSample"]
+__all__ = ["AeroRealtimeVLLMModel", "AeroStreamModel", "QwenVLLMModel", "StreamSample"]
 
 
 def __getattr__(name: str) -> Any:
+    if name == "AeroRealtimeVLLMModel":
+        from aero_realtime.eval.models.aero_realtime_vllm import AeroRealtimeVLLMModel
+
+        return AeroRealtimeVLLMModel
     if name == "QwenVLLMModel":
         from aero_realtime.eval.models.qwen_vllm import QwenVLLMModel
 
