@@ -51,11 +51,16 @@ FROM train-base
 COPY --from=flash-attn-build /wheels/ /wheels/
 COPY docker/wheels/codec_video_prep-0.2.9-cp312-cp312-linux_x86_64.whl /wheels/
 
-WORKDIR /scratch/aero-realtime
-COPY pyproject.toml README.md ./
-COPY src/ ./src/
-COPY scripts/train/ ./scripts/train/
-COPY scripts/models/ ./scripts/models/
+ARG CODEC_REF=tilestream-v0.1.0
+LABEL io.codec-video-prep.revision=${CODEC_REF}
+
+ARG TILESTREAM_REF=tilestream-v0.1.0
+LABEL io.tilestream.revision=${TILESTREAM_REF}
+WORKDIR /scratch/tilestream
+RUN curl -fL --retry 3 \
+        "https://codeload.github.com/kcz358/aero-realtime-codec/tar.gz/refs/tags/${TILESTREAM_REF}" \
+        -o /tmp/tilestream-source.tar.gz \
+    && tar -xzf /tmp/tilestream-source.tar.gz --strip-components=1 -C /scratch/tilestream
 
 ARG LMMS_ENGINE_REF=c127b0041fc229878989474cd53ab1286ab2d5a7
 LABEL io.lmms-engine.revision=${LMMS_ENGINE_REF}
@@ -83,8 +88,7 @@ RUN uv pip install --python "$VENV/bin/python" \
 # TorchCodec must not load the system x265 before the codec encoder's library.
 ENV LD_PRELOAD=/scratch/uv-venv/lib/python3.12/site-packages/codec_video_prep/libs/libx265.so.199
 
-RUN python -c "from pathlib import Path; import torch, flash_attn, torchcodec, tilelang, swanlab; import aero_realtime.train; from aero_realtime.dataset.aero_realtime_stream import iterable; from codec_video_prep import CodecMergeConfig, run_preinfer_memory, x265_encoder; assert CodecMergeConfig().adaptive_gop and CodecMergeConfig().adaptive_gop_percentile == 75.0; assert torch.__version__ == '2.12.1+cu130'; assert Path(iterable.__file__).resolve() == Path('/scratch/aero-realtime/src/aero_realtime/dataset/aero_realtime_stream/iterable.py'); assert not Path('/scratch/aero-realtime/aero_realtime').exists()"
-RUN python -m aero_realtime.train --config-path /scratch/aero-realtime/scripts/train --config-name stream_fp8 --cfg job trainer_args.report_to=swanlab
+RUN python -c "from pathlib import Path; import torch, flash_attn, torchcodec, tilelang, swanlab; import tilestream.train; from tilestream.dataset.tilestream import iterable; from codec_video_prep import CodecMergeConfig, run_preinfer_memory, x265_encoder; assert CodecMergeConfig().adaptive_gop and CodecMergeConfig().adaptive_gop_percentile == 75.0; assert torch.__version__ == '2.12.1+cu130'; assert Path(iterable.__file__).resolve() == Path('/scratch/tilestream/src/tilestream/dataset/tilestream/iterable.py'); assert not Path('/scratch/tilestream/aero_realtime').exists()"
 RUN python -c "import torch; from causal_conv1d import causal_conv1d_fn, causal_conv1d_update; from fla.ops.gated_delta_rule import chunk_gated_delta_rule, fused_recurrent_gated_delta_rule; from lmms_engine.models.qwen3_5.qwen3_5_ops import _HAS_CAUSAL_CONV1D, _HAS_FLA_GVA; from transformers.models.qwen3_5.modeling_qwen3_5 import is_fast_path_available; assert _HAS_CAUSAL_CONV1D and _HAS_FLA_GVA; assert not torch.cuda.is_available() or is_fast_path_available"
 
 RUN apt-get update \
