@@ -1,0 +1,28 @@
+dataset_path: kcz358/OVOBench
+dataset_name: realtime
+class: !function tilestream.eval.tasks.ovobench.sandbox.OVOBenchTask
+task: ovo_realtime
+test_split: test
+output_type: generate_until
+doc_to_text: !function lmms_eval.tasks.ovobench.utils.ovo_back_real_doc_to_text
+doc_to_visual: !function lmms_eval.tasks.ovobench.utils.ovo_doc_to_visual
+doc_to_target: answer
+process_results: !function lmms_eval.tasks.ovobench.utils.ovo_back_real_process_results
+
+generation_kwargs:
+  max_tokens: 128
+  temperature: 0
+
+metric_list:
+  - metric: back_real_acc
+    aggregation: !function lmms_eval.tasks.ovobench.utils.ovo_back_real_acc
+    higher_is_better: true
+
+lmms_eval_specific_kwargs:
+  default:
+    data_dir: null
+    sandbox:
+      model: dummy-ovo
+
+metadata:
+  version: 0.0

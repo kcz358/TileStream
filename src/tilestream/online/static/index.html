@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>TileStream</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header>
+    <h1>TileStream</h1>
+    <span id="model" class="secondary"></span>
+    <span id="status" role="status">Ready</span>
+  </header>
+  <main>
+    <div class="toolbar">
+      <div class="segmented" role="group" aria-label="Source">
+        <button id="file-mode" aria-pressed="true">Video</button>
+        <button id="camera-mode" aria-pressed="false">Camera</button>
+      </div>
+      <label id="row-label">Row <input id="row" type="number" min="0" value="0" step="1"></label>
+      <label>FPS <input id="fps" type="number" min="1" max="60" value="8" step="1"></label>
+      <button id="start" class="primary"><i data-lucide="play" aria-hidden="true"></i>Start</button>
+      <button id="stop" title="Stop input" aria-label="Stop input" disabled><i data-lucide="square" aria-hidden="true"></i></button>
+    </div>
+    <p id="error" role="alert" hidden></p>
+    <div class="workspace">
+      <section class="media">
+        <div class="video-stage">
+          <video id="video" playsinline preload="metadata" controls></video>
+          <div id="caption" aria-live="polite"></div>
+        </div>
+        <div class="media-meta"><span id="sample-id"></span><span id="duration"></span></div>
+        <div class="metrics">
+          <span>Window <strong id="window">0</strong></span>
+          <span>Lag <strong id="lag">0.00 s</strong></span>
+          <span>Decision <strong id="decision">Silent</strong></span>
+          <span>Context <strong id="context">0 / 262,144</strong></span>
+        </div>
+        <progress id="budget" value="0" max="262144" aria-label="Context tokens"></progress>
+        <form id="text-form">
+          <input id="text" aria-label="Message" placeholder="Message" maxlength="16384" disabled>
+          <button id="send" type="submit" aria-label="Send message" title="Send message" disabled><i data-lucide="send" aria-hidden="true"></i></button>
+        </form>
+      </section>
+      <section class="captions">
+        <div class="tabs" role="tablist" aria-label="Captions">
+          <button id="generated-tab" role="tab" aria-selected="true" aria-controls="generated">Live Captions</button>
+          <button id="reference-tab" role="tab" aria-selected="false" aria-controls="references">Reference</button>
+        </div>
+        <div id="generated" role="tabpanel" aria-labelledby="generated-tab" class="transcript"></div>
+        <div id="references" role="tabpanel" aria-labelledby="reference-tab" class="transcript" hidden></div>
+      </section>
+    </div>
+  </main>
+  <script src="https://unpkg.com/lucide@0.468.0/dist/umd/lucide.min.js"></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>

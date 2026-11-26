@@ -16,7 +16,7 @@ from prepare_codec_cache import _collect_tasks
 
 
 def _build(args: tuple) -> tuple[str, str | None]:
-    from aero_realtime.eval.models.onevision2_vllm import OneVision2Codec
+    from tilestream.eval.models.onevision2_vllm import OneVision2Codec
 
     (path, start, end), model, cache_dir, max_pixels = args
     try:

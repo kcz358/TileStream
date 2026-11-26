@@ -8,7 +8,7 @@ LMMs-Eval YAML directly and reuses its dataset, prompts, and scoring.
 
 ```bash
 source /frankweiliu/kckczhang/.cache/eval_cache_env.sh
-NPROC=8 BATCH=1 scripts/eval/run_dp.sh "$AERO_MODEL_PATH" videobench
+NPROC=8 BATCH=1 scripts/eval/run_dp.sh "$TILESTREAM_MODEL_PATH" videobench
 ```
 
 Individual task groups are `videomme`, `lvbench`, `videomme_v2`, `timelens`,
@@ -23,8 +23,8 @@ uses the official prompt and choice-letter parser with the released WAV audio.
 
 ```bash
 source /frankweiliu/kckczhang/.cache/eval_cache_env.sh
-NPROC=8 BATCH=1 scripts/eval/run_dp.sh "$AERO_MODEL_PATH" worldsense
-NPROC=8 BATCH=1 scripts/eval/run_dp.sh "$AERO_MODEL_PATH" dailyomni
+NPROC=8 BATCH=1 scripts/eval/run_dp.sh "$TILESTREAM_MODEL_PATH" worldsense
+NPROC=8 BATCH=1 scripts/eval/run_dp.sh "$TILESTREAM_MODEL_PATH" dailyomni
 ```
 
 Media is cached under `$HF_HOME/WorldSense` and `$HF_HOME/Daily-Omni`.
@@ -55,7 +55,7 @@ patches are not used as dense video. A cache miss uses existing preprocessing.
 ## Native Qwen with vLLM
 
 Use `backend=qwen_vllm` for native Qwen3.5 inference over the same task prompts,
-video bounds, frame times, and resized full frames as Aero evaluation. The
+video bounds, frame times, and resized full frames as TileStream evaluation. The
 default budget is 256 frames, with thinking disabled. SQA keeps previous
 generated answers as text; Forward runs independent rounds. Qwen3.5 consumes
 video and text, so audio-dependent questions receive visual input only.
@@ -85,7 +85,10 @@ NPROC=8 BATCH=1 scripts/eval/run_dp.sh \
   /frankweiliu/kckczhang/checkpoints/Mage-VL ovobench backend=mage_transformers
 ```
 
-This runner launches independent dataset shards, pins each shard to its own GPU
+## Legacy Aero Shards
+
+The following launcher is retained only for older non-stream Aero checkpoints.
+It launches independent dataset shards, pins each shard to its own GPU
 group, and aggregates their sample JSONL files without rerunning inference.
 
 The environment must provide `lmms-eval`, `vllm-omni`, and `accelerate`.
@@ -134,8 +137,8 @@ The stream runner can preprocess only the last `seconds` before each video's
 codec. Enable it with Hydra overrides:
 
 ```bash
-python -m aero_realtime.eval task=streamingbench \
-  eval_config.backend.model="$AERO_MODEL_PATH" \
+python -m tilestream.eval task=streamingbench \
+  eval_config.backend.model="$TILESTREAM_MODEL_PATH" \
   'eval_config.task.names=[real_time_visual_understanding,contextual_understanding,omni_source_understanding]' \
   eval_config.backend.recent_video.enabled=true \
   eval_config.backend.recent_video.seconds=1 \

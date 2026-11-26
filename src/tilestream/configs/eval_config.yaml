@@ -1,0 +1,23 @@
+defaults:
+  - backend: tilestream_vllm
+  - task: ovobench
+  - _self_
+
+eval_config:
+  output:
+    # Base results dir. When `group` is set, artifacts land in
+    # `<dir>/<sanitized-model>/<group>/`; otherwise directly in `<dir>`.
+    dir: results
+    group: null
+    log_samples: true
+  # Pipeline concerns shared by every task: how work units are prepared for the
+  # model. Units are built on CPU threads so codec preprocessing overlaps the
+  # GPU-bound generate of the previous batch.
+  pipeline:
+    prefetch_factor: 2
+    num_workers: 4
+
+hydra:
+  run:
+    dir: .
+  output_subdir: null

@@ -1,14 +1,14 @@
-# Aero Realtime Development Guide
+# TileStream Development Guide
 
 ## Project Structure
 
-Aero Realtime extends the LMMs ecosystem instead of building a separate
+TileStream extends the LMMs ecosystem instead of building a separate
 training and evaluation stack.
 
 Training follows LMMs-Engine conventions:
 
 ```text
-src/aero_realtime/
+src/tilestream/
 ├── train.py
 ├── integration.py
 ├── dataset/
@@ -17,7 +17,7 @@ src/aero_realtime/
 ```
 
 - `train.py` delegates to the LMMs-Engine Hydra CLI.
-- `integration.py` registers Aero models, datasets, processors, and trainers
+- `integration.py` registers TileStream models, datasets, processors, and trainers
   with LMMs-Engine.
 - training implementations remain compatible with LMMs-Engine configuration,
   runner, trainer, and distributed interfaces.
@@ -25,14 +25,14 @@ src/aero_realtime/
 Evaluation follows LMMs-Eval conventions and stays under one directory:
 
 ```text
-src/aero_realtime/eval/
+src/tilestream/eval/
 ├── __main__.py   # Hydra entry: init dist -> tasks -> results
 ├── config.py     # resolved config + credential redaction
 ├── dist.py       # dist info, device binding, barrier
 ├── runtime.py    # evaluate -> process -> aggregate -> persist
 ├── task.py       # Task base (LMMs-Eval ConfigurableTask subclass)
 ├── models/
-│   ├── aero_stream_vllm.py   # offline stream inference over one vLLM LLM
+│   ├── tilestream_vllm.py   # offline stream inference over one vLLM LLM
 │   └── codec_utils.py        # codec video/audio preprocessing
 └── tasks/
     └── <benchmark>/
@@ -41,13 +41,13 @@ src/aero_realtime/eval/
         └── sandbox.py
 ```
 
-Hydra run configuration lives under `src/aero_realtime/configs/`. Benchmark
+Hydra run configuration lives under `src/tilestream/configs/`. Benchmark
 task YAML remains beside its task module under `eval/tasks/<benchmark>/`.
 
 ## Design
 
 Training reuses LMMs-Engine for configuration, registration, data processing,
-training loops, distributed execution, and trainer integration. Aero-specific
+training loops, distributed execution, and trainer integration. TileStream-specific
 code should implement or register an LMMs-Engine interface rather than create a
 parallel training framework.
 
@@ -68,7 +68,7 @@ turns one unit into the `StreamSample`s the model runs, and `process()` maps the
 outputs back to metric records.
 
 Inference uses one in-process vLLM `LLM` per data-parallel rank
-(`AeroStreamModel`). It follows the Aero Realtime Stream offline layout: one
+(`TileStreamModel`). It follows the TileStream offline layout: one
 window per second, `[video][audio x25][text][decision (+ content)]`, where the
 windows before a sample's first question are prefill-only and generation starts
 at the question second. A model owns its sampling parameters; tasks only
@@ -89,7 +89,7 @@ LMMs-Eval, and the official benchmark implementation.
 
 2. **Extend the upstream interface when required.**
 
-   Implement or subclass the narrowest existing interface. Keep Aero-specific
+   Implement or subclass the narrowest existing interface. Keep TileStream-specific
    training code in its model, dataset, trainer, or integration module. Keep
    benchmark-specific evaluation code inside `eval/tasks/<benchmark>/`. Do not
    create a parallel global abstraction when a local extension is sufficient.
@@ -106,14 +106,14 @@ LMMs-Eval, and the official benchmark implementation.
 4. **Keep configuration boundaries clear.**
 
    Training continues to use LMMs-Engine Hydra configuration. Evaluation uses
-   `python -m aero_realtime.eval` and the packaged Hydra `eval_config`.
+   `python -m tilestream.eval` and the packaged Hydra `eval_config`.
    Benchmark YAML defines dataset, prompt, media semantics, generation defaults,
    and metrics. Hydra config selects tasks, model/engine settings, and output.
    Log the resolved runtime config with credentials redacted.
 
 5. **Keep inference and task logic separate.**
 
-   `AeroStreamModel` implements model execution; `Task` implementations manage
+   `TileStreamModel` implements model execution; `Task` implementations manage
    benchmark interaction. Sampling options belong to the model; tasks only
    describe media and a per-second text schedule. vLLM engine settings belong to
    backend configuration (`eval_config.backend`), including the codec schedule.

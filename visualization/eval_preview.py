@@ -14,7 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 def main():
     import codec_video_prep
 
-    from aero_realtime.eval.models.codec_utils import preprocess_codec_video
+    from tilestream.eval.models.codec_utils import preprocess_codec_video
 
     request = json.load(sys.stdin)
     original = codec_video_prep.run_preinfer_memory

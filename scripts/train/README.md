@@ -2,11 +2,11 @@
 
 TileStream reuses LMMs-Engine training with on-the-fly codec video and audio
 preprocessing. Set `TILESTREAM_WORKSPACE` to the root containing the data and
-initial checkpoint paths in `stream_fp8.yaml`.
+initial checkpoint paths referenced by your experiment configuration.
 
 ```bash
 export TILESTREAM_WORKSPACE=/path/to/tilestream-workspace
-bash scripts/train/launch.sh tilestream
+bash scripts/train/launch.sh tilestream /path/to/experiment.yaml
 ```
 
 Set `NGPUS` to override the default of 8.

@@ -1,0 +1,3 @@
+task: timelens_activitynet
+class: !function tilestream.eval.tasks.videobench.sandbox.VideoBenchTask
+upstream: timelens/timelens_activitynet.yaml

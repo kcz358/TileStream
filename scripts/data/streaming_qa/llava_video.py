@@ -919,7 +919,7 @@ def _build_processor(processor_type: str, processor_name: str, extra_kwargs: Dic
     from lmms_engine.datasets.processor.config import ProcessorConfig
     from lmms_engine.mapping_func import DATAPROCESSOR_MAPPING
 
-    from aero_realtime.integration import register_dataset_and_processor
+    from tilestream.integration import register_dataset_and_processor
 
     register_dataset_and_processor()
 
@@ -935,8 +935,8 @@ def _load_video_inputs(video_path: str, duration: Optional[float]):
     """Reuse the training-time on-the-fly codec path to get one prepared sample."""
     import numpy as np
 
-    from aero_realtime.dataset.aero_realtime_stream.iterable import (
-        AeroRealtimeStreamIterableDataset,
+    from tilestream.dataset.tilestream.iterable import (
+        TileStreamIterableDataset,
         _codec_args,
         _frame_pts_from_ids,
         _restore_sparse_frames,
@@ -974,7 +974,7 @@ def _load_video_inputs(video_path: str, duration: Optional[float]):
         patch_size=int(codec["patch"]),
         block_size=int(codec["block_size"]),
     )
-    dataset = object.__new__(AeroRealtimeStreamIterableDataset)
+    dataset = object.__new__(TileStreamIterableDataset)
     waveform = dataset._extract_audio_from_video(
         video_path,
         target_sr=16000,
@@ -994,7 +994,7 @@ def run_check(args: argparse.Namespace) -> int:
     extra_kwargs = {"rt_pad_label_mask_ratio": 0.0, "codec_patch_size": 16, "codec_block_size": 2}
     processors = {}
     specs = (
-        ("stream", "aero_realtime_stream", args.stream_processor_name, {"default_text_hz": 13}),
+        ("stream", "tilestream", args.stream_processor_name, {"default_text_hz": 13}),
     )
     for label, proc_type, proc_name, extra in specs:
         kwargs = {**extra_kwargs, **extra}

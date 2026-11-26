@@ -373,7 +373,7 @@ def _media_entries(run, doc, override):
         match = re.fullmatch(r"(.+)_sample_(\d+)_(\d+)", str(doc["question_id"]))
         from importlib.util import module_from_spec, spec_from_file_location
 
-        media_file = Path(__file__).resolve().parents[1] / "src/aero_realtime/eval/tasks/streamingbench/media.py"
+        media_file = Path(__file__).resolve().parents[1] / "src/tilestream/eval/tasks/streamingbench/media.py"
         spec = spec_from_file_location("viz_streamingbench_media", media_file)
         media = module_from_spec(spec)
         spec.loader.exec_module(media)

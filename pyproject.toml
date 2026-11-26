@@ -6,12 +6,12 @@ requires = ["setuptools>=42", "wheel", "setuptools_scm[tomli]>=6.3"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "aero-realtime"
+name = "tilestream"
 version = "0.1.0"
 authors = [
     { name = "kcz358", email = "kaichenzhang358@outlook.com" },
 ]
-description = "Aero realtime"
+description = "TileStream codec-aware streaming multimodal model"
 readme = "README.md"
 classifiers = [
     "Programming Language :: Python :: 3",
@@ -49,7 +49,7 @@ eval = [
     "fpsbench @ git+https://github.com/KartikSharma907/FPSBench.git@c0e8ade314c8c60283f32d81d88d87d7d6fedf06",
     "hydra-core",
     "lmms-eval[core] @ git+https://github.com/EvolvingLMMs-Lab/lmms-eval.git@main",
-    "vllm @ git+https://github.com/kcz358/vllm.git@feat/aero-realtime",
+    "vllm @ git+https://github.com/kcz358/vllm.git@tilestream-v0.1.0",
 ]
 
 [tool.setuptools.packages.find]
@@ -60,7 +60,7 @@ exclude = [
 ]
 
 [tool.setuptools.package-data]
-aero_realtime = [
+tilestream = [
     "configs/*.yaml",
     "configs/backend/*.yaml",
     "configs/task/*.yaml",
@@ -74,8 +74,8 @@ exclude = [
 ]
 
 [project.scripts]
-aero-realtime-train = "aero_realtime.train:main"
+tilestream-train = "tilestream.train:main"
 
 [project.urls]
 Homepage = "https://kcz358.github.io/aero-realtime/"
-Repository = "https://github.com/kcz358/aero-realtime"
+Repository = "https://github.com/kcz358/aero-realtime-codec"

@@ -75,24 +75,25 @@ torchrun_dist() {
 }
 
 case "${STAGE}" in
-    tilestream|stream_fp8|codec|codec_debug)
-        CONFIG_NAME="stream_fp8"
-        if [[ $# -gt 0 && ( "$1" == *.yaml || "$1" == *.yml ) ]]; then
-            CONFIG_FILE="$(realpath "$1")"
-            if [[ ! -f "${CONFIG_FILE}" ]]; then
-                echo "Config does not exist: ${CONFIG_FILE}" >&2
-                exit 2
-            fi
-            CONFIG_PATH="$(dirname "${CONFIG_FILE}")"
-            CONFIG_NAME="$(basename "${CONFIG_FILE}")"
-            CONFIG_NAME="${CONFIG_NAME%.*}"
-            shift
+    tilestream|codec|codec_debug)
+        if [[ $# -eq 0 || ( "$1" != *.yaml && "$1" != *.yml ) ]]; then
+            echo "Usage: $0 tilestream CONFIG.yaml [overrides...]" >&2
+            exit 2
         fi
+        CONFIG_FILE="$(realpath "$1")"
+        if [[ ! -f "${CONFIG_FILE}" ]]; then
+            echo "Config does not exist: ${CONFIG_FILE}" >&2
+            exit 2
+        fi
+        CONFIG_PATH="$(dirname "${CONFIG_FILE}")"
+        CONFIG_NAME="$(basename "${CONFIG_FILE}")"
+        CONFIG_NAME="${CONFIG_NAME%.*}"
+        shift
         TRAIN_MODULE="tilestream.train"
         run_training "$@"
         ;;
     *)
-        echo "Usage: $0 tilestream [CONFIG.yaml] [overrides...]" >&2
+        echo "Usage: $0 tilestream CONFIG.yaml [overrides...]" >&2
         echo "" >&2
         echo "Multi-node: set WORLD_SIZE=<nodes> RANK=<node_index> MASTER_ADDR=<host0> \\" >&2
         echo "            MASTER_PORT=<port> GPU_NUM_PER_NODE=<gpus> on every node." >&2

@@ -4,7 +4,7 @@
 # ---------------------------------------------------------------------------
 # Create a dedicated evaluation environment and install the `eval` extra:
 #   - lmms-eval from GitHub main
-#   - the Aero vLLM fork from GitHub, reusing the official precompiled CUDA
+#   - the TileStream vLLM fork from GitHub, reusing the official precompiled CUDA
 #     wheel so only the fork's Python changes are installed (no CUDA rebuild)
 #
 # The training stack is never installed. The venv is separate from the training
@@ -12,11 +12,11 @@
 #
 # Usage:
 #   bash scripts/install/install_eval.sh                 # defaults
-#   AERO_EVAL_VENV=.venv-eval bash scripts/install/install_eval.sh
+#   TILESTREAM_EVAL_VENV=.venv-eval bash scripts/install/install_eval.sh
 #
 # Environment overrides:
-#   AERO_EVAL_VENV            venv path (default: <repo>/.venv-eval)
-#   AERO_VLLM_DIR             Aero vLLM checkout (default: <repo>/../vllm)
+#   TILESTREAM_EVAL_VENV            venv path (default: <repo>/.venv-eval)
+#   TILESTREAM_VLLM_DIR             TileStream vLLM checkout (default: <repo>/../vllm)
 #   VLLM_PRECOMPILED_WHEEL_COMMIT  base commit with a precompiled wheel
 #   VLLM_PRECOMPILED_WHEEL_VARIANT cu129 | cu130 (default: cu129)
 # ---------------------------------------------------------------------------
@@ -25,8 +25,8 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 
-AERO_EVAL_VENV="${AERO_EVAL_VENV:-${REPO_ROOT}/.venv-eval}"
-AERO_VLLM_DIR="${AERO_VLLM_DIR:-$(cd "${REPO_ROOT}/.." && pwd)/vllm}"
+TILESTREAM_EVAL_VENV="${TILESTREAM_EVAL_VENV:-${REPO_ROOT}/.venv-eval}"
+TILESTREAM_VLLM_DIR="${TILESTREAM_VLLM_DIR:-$(cd "${REPO_ROOT}/.." && pwd)/vllm}"
 
 # Base commit of the fork that has an official precompiled wheel. The fork HEAD
 # is a feature commit the nightly builder never saw, so the precompiled install
@@ -42,21 +42,21 @@ if ! command -v uv >/dev/null 2>&1; then
     error "uv not found. Install it first: curl -LsSf https://astral.sh/uv/install.sh | sh"
     exit 1
 fi
-if [[ ! -f "${AERO_VLLM_DIR}/setup.py" ]]; then
-    error "Aero vLLM checkout not found at ${AERO_VLLM_DIR}. Set AERO_VLLM_DIR."
+if [[ ! -f "${TILESTREAM_VLLM_DIR}/setup.py" ]]; then
+    error "TileStream vLLM checkout not found at ${TILESTREAM_VLLM_DIR}. Set TILESTREAM_VLLM_DIR."
     exit 1
 fi
 
-export VIRTUAL_ENV="${AERO_EVAL_VENV}"
-export PATH="${AERO_EVAL_VENV}/bin:${PATH}"
+export VIRTUAL_ENV="${TILESTREAM_EVAL_VENV}"
+export PATH="${TILESTREAM_EVAL_VENV}/bin:${PATH}"
 
-info "Creating evaluation venv at ${AERO_EVAL_VENV}"
-if [[ ! -x "${AERO_EVAL_VENV}/bin/python" ]]; then
-    uv venv --python 3.12 --seed "${AERO_EVAL_VENV}"
+info "Creating evaluation venv at ${TILESTREAM_EVAL_VENV}"
+if [[ ! -x "${TILESTREAM_EVAL_VENV}/bin/python" ]]; then
+    uv venv --python 3.12 --seed "${TILESTREAM_EVAL_VENV}"
 fi
 
-info "Installing the Aero vLLM fork (editable, precompiled kernels)"
-info "  repo:    ${AERO_VLLM_DIR}"
+info "Installing the TileStream vLLM fork (editable, precompiled kernels)"
+info "  repo:    ${TILESTREAM_VLLM_DIR}"
 info "  commit:  ${VLLM_PRECOMPILED_WHEEL_COMMIT} (${VLLM_PRECOMPILED_WHEEL_VARIANT})"
 # Reuse the official precompiled CUDA wheel for the base commit and only install
 # the fork's Python changes. --python is passed explicitly so this never lands
@@ -70,11 +70,11 @@ if command -v curl >/dev/null 2>&1; then
     fi
 fi
 (
-    cd "${AERO_VLLM_DIR}"
+    cd "${TILESTREAM_VLLM_DIR}"
     VLLM_USE_PRECOMPILED=1 \
         VLLM_PRECOMPILED_WHEEL_VARIANT="${VLLM_PRECOMPILED_WHEEL_VARIANT}" \
         VLLM_PRECOMPILED_WHEEL_COMMIT="${VLLM_PRECOMPILED_WHEEL_COMMIT}" \
-        uv pip install --python "${AERO_EVAL_VENV}/bin/python" \
+        uv pip install --python "${TILESTREAM_EVAL_VENV}/bin/python" \
         --editable . --torch-backend=auto
 )
 
@@ -86,7 +86,7 @@ uv pip install "lmms-eval[core] @ git+https://github.com/EvolvingLMMs-Lab/lmms-e
 uv pip install -e "${REPO_ROOT}" --no-deps
 
 info "Verifying imports"
-"${AERO_EVAL_VENV}/bin/python" - <<'PY'
+"${TILESTREAM_EVAL_VENV}/bin/python" - <<'PY'
 from importlib.metadata import version
 from lmms_eval.api.task import ConfigurableMessagesTask
 import vllm
@@ -94,4 +94,4 @@ print("lmms_eval:", version("lmms_eval"))
 print("vllm:", vllm.__version__)
 PY
 
-info "Done. Activate with: source ${AERO_EVAL_VENV}/bin/activate"
+info "Done. Activate with: source ${TILESTREAM_EVAL_VENV}/bin/activate"

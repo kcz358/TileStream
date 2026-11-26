@@ -5,7 +5,7 @@
 Reuses each task's own media resolution (``Task.items`` / ``Task.build``) to
 enumerate the exact video intervals the evaluation will request, then writes
 safetensors under ``<cache_root>/<sha256(codec)>``. The eval
-runtime reads those directly, so ``AeroStreamModel.preprocess`` no longer decodes
+runtime reads those directly, so ``TileStreamModel.preprocess`` no longer decodes
 video on the fly for prefetched units.
 
 The codec config must match ``eval_config.backend.codec`` byte for byte because
@@ -28,7 +28,7 @@ sys.path.insert(0, str(ROOT / "src"))
 import numpy as np
 import torch
 
-from aero_realtime.eval.models.codec_utils import (
+from tilestream.eval.models.codec_utils import (
     CodecVideo,
     codec_audio_cache_file,
     codec_cache_file,
@@ -55,9 +55,9 @@ class _PathCollector:
             self.requests.append(request)
 
     def video_duration(self, video_path: str) -> float:
-        from aero_realtime.eval.models.aero_stream_vllm import AeroStreamModel
+        from tilestream.eval.models.tilestream_vllm import TileStreamModel
 
-        return AeroStreamModel.video_duration(self, video_path)
+        return TileStreamModel.video_duration(self, video_path)
 
     def _dummy(self) -> CodecVideo:
         return CodecVideo(
@@ -112,7 +112,7 @@ def _collect_tasks(
 ) -> list[tuple[str, float | None, float | None]]:
     from lmms_eval.tasks import TaskManager
 
-    from aero_realtime.eval.task import Task
+    from tilestream.eval.task import Task
 
     tasks_dir = ROOT / "src" / "aero_realtime" / "eval" / "tasks"
     manager = TaskManager(include_path=str(tasks_dir), include_defaults=False)
@@ -139,7 +139,7 @@ def _build_one(args: tuple) -> tuple[str, str | None]:
     if skip_existing and os.path.exists(target):
         return label, None
     try:
-        from aero_realtime.eval.models.codec_utils import load_video_audio
+        from tilestream.eval.models.codec_utils import load_video_audio
 
         if start is None:
             audio = load_cached_audio(video_path, codec_config=codec_config, cache_root=cache_root)
@@ -169,7 +169,7 @@ def main() -> int:
             / "aero_realtime"
             / "configs"
             / "backend"
-            / "aero_stream_vllm.yaml"
+            / "tilestream_vllm.yaml"
         ),
     )
     sources = parser.add_mutually_exclusive_group(required=True)

@@ -23,7 +23,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../../.." && pwd)"
-PYTHON="${AERO_PYTHON:-${REPO_ROOT}/.venv/bin/python}"
+PYTHON="${TILESTREAM_PYTHON:-${REPO_ROOT}/.venv/bin/python}"
 
 MODE="${1:?mode (extract|refill|generate|check)}"
 MODEL="${2:-deepseek-v4.1-flash}"

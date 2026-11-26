@@ -1,4 +1,4 @@
-# Aero Realtime Codec Training Design
+# TileStream Training Design
 
 ## Status
 
@@ -10,7 +10,7 @@ training run.
 
 ## Goals
 
-- Preserve Aero Realtime text and audio behavior while replacing dense video
+- Preserve TileStream text and audio behavior while replacing dense video
   frames with codec-selected sparse patches.
 - Avoid JPEG, NPY, and per-video JSON intermediates.
 - Decode video and audio on the fly into the sparse processor and model contract.
@@ -123,7 +123,7 @@ Remove those datasets from an experiment YAML when user audio is not desired.
 
 ```yaml
 dataset_config:
-  dataset_type: aero_realtime_stream_iterable
+  dataset_type: tilestream_iterable
   dataset_format: yaml
   extra_kwargs:
     codec_backend: on_the_fly
@@ -198,7 +198,7 @@ Audio and language-model work are not redistributed.
 
 ## Codec-aware MFU
 
-`aero_realtime_codec_fsdp2_trainer` subclasses the LMMs-Engine FSDP2 trainer.
+`tilestream_fsdp2_trainer` subclasses the LMMs-Engine FSDP2 trainer.
 It retains the upstream training loop and installs a codec-specific FLOPs
 counter.
 
@@ -267,16 +267,15 @@ separately. Aggregate step time alone cannot identify the bottleneck.
 
 | Responsibility | Location |
 | --- | --- |
-| Dataset and on-the-fly decoding | `src/aero_realtime/dataset/aero_realtime_stream/iterable.py` |
-| Sequence construction | `src/aero_realtime/dataset/aero_realtime_codec/processor.py` |
-| Batch collation | `src/aero_realtime/dataset/aero_realtime_codec/collator.py` |
-| Sparse restore | `src/aero_realtime/dataset/aero_realtime_stream/iterable.py` |
-| Sparse vision tower | `src/aero_realtime/models/aero_realtime_codec/modeling_sparse_vision.py` |
-| Frame parallel | `src/aero_realtime/models/aero_realtime_codec/sparse_vit_ops.py` |
-| Model integration | `src/aero_realtime/models/aero_realtime_codec/modeling_aero_realtime_codec.py` |
-| Monkey patches | `src/aero_realtime/models/aero_realtime_codec/monkey_patch.py` |
-| FLOPs estimate | `src/aero_realtime/models/aero_realtime_codec/flops.py` |
-| Codec FSDP2 trainer | `src/aero_realtime/trainer/fsdp2_trainer.py` |
+| Dataset and on-the-fly decoding | `src/tilestream/dataset/tilestream/iterable.py` |
+| Sequence construction | `src/tilestream/dataset/tilestream/processor.py` |
+| Batch collation | `src/tilestream/dataset/tilestream/collator.py` |
+| Sparse restore | `src/tilestream/dataset/tilestream/iterable.py` |
+| Sparse vision tower | `src/tilestream/models/tilestream/modeling_sparse_vision.py` |
+| Frame parallel | `src/tilestream/models/tilestream/sparse_vit_ops.py` |
+| Model integration | `src/tilestream/models/tilestream/modeling_tilestream.py` |
+| Monkey patches | `src/tilestream/models/tilestream/monkey_patch.py` |
+| Codec FSDP2 trainer | `src/tilestream/trainer/fsdp2_trainer.py` |
 | Launcher | `scripts/train/launch.sh` |
 
 ## Rules for future changes

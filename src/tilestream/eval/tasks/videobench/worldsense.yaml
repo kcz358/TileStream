@@ -1,0 +1,4 @@
+task: worldsense
+class: !function tilestream.eval.tasks.videobench.sandbox.VideoBenchTask
+upstream: worldsense/worldsense.yaml
+doc_to_target: answer

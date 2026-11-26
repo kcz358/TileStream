@@ -44,8 +44,10 @@ for _p in (
 
 DEFAULT_STREAM_CKPT = "/sn-post/kckczhang/checkpoints/aero-realtime-stream-qwen3-5-9B-init"
 DEFAULT_DATA_ROOT = "/sn-post/kckczhang/data/LLaVA-Video-178K"
-with open(os.path.join(_REPO_ROOT, "scripts", "train", "stream_fp8.yaml")) as _config_file:
-    DEFAULT_CODEC_CONFIG = yaml.safe_load(_config_file)["dataset_config"]["extra_kwargs"]["codec"]
+with open(os.path.join(_REPO_ROOT, "src", "tilestream", "configs", "backend", "tilestream_vllm.yaml")) as _config_file:
+    DEFAULT_CODEC_CONFIG = yaml.safe_load(_config_file)["codec"]
+DEFAULT_CODEC_CONFIG["mode"] = "merge"
+DEFAULT_CODEC_CONFIG["merge"].update(adaptive_gop=True, adaptive_gop_gamma=0.0, adaptive_gop_percentile=75.0)
 DEFAULT_CODEC_CONFIG.update(max_frames=256, score_source="bitcost_mv", retain_ratio=0.3)
 
 _TABLE_CACHE: dict = {}
@@ -189,10 +191,10 @@ def _get_processor(model_type: str, processor_name: str, codec_config: dict):
         from lmms_engine.datasets.processor.config import ProcessorConfig
         from lmms_engine.mapping_func import DATAPROCESSOR_MAPPING
 
-        from aero_realtime.integration import register_dataset_and_processor
+        from tilestream.integration import register_dataset_and_processor
 
         register_dataset_and_processor()
-        processor_type = {"stream": "aero_realtime_stream"}.get(model_type, model_type)
+        processor_type = {"stream": "tilestream"}.get(model_type, model_type)
         config = ProcessorConfig(
             processor_name=processor_name,
             processor_type=processor_type,
@@ -212,13 +214,13 @@ def _get_sparse(video_path: str, duration, codec_config: dict, *, start=0.0, end
     if cached is not None:
         return cached
 
-    from aero_realtime.dataset.aero_realtime_stream.iterable import (
-        AeroRealtimeStreamIterableDataset,
+    from tilestream.dataset.tilestream.iterable import (
+        TileStreamIterableDataset,
         preprocess_video,
     )
 
     actual_duration = float(
-        AeroRealtimeStreamIterableDataset._probe_video_duration(video_path) or duration or 0.0
+        TileStreamIterableDataset._probe_video_duration(video_path) or duration or 0.0
     )
     import codec_video_prep
     from visualization.preview_video import merge_regions
@@ -252,7 +254,7 @@ def _build_sample(
     processor_name: str,
     codec_config: dict,
 ):
-    from aero_realtime.dataset.aero_realtime_stream.iterable import (
+    from tilestream.dataset.tilestream.iterable import (
         _is_realtime,
         _messages,
         _video_request,
@@ -592,7 +594,7 @@ def _build_frames_response(body: dict) -> dict:
 
     from pathlib import Path
     from uuid import uuid4
-    from aero_realtime.dataset.aero_realtime_stream.iterable import _messages, _video_request
+    from tilestream.dataset.tilestream.iterable import _messages, _video_request
     from visualization.preview_video import render_video
 
     messages, _ = _messages(row)
@@ -635,7 +637,7 @@ def _frame_image(
     codec_config: dict,
     order: int | None = None,
 ) -> str:
-    from aero_realtime.dataset.aero_realtime_stream.iterable import _messages, _video_request
+    from tilestream.dataset.tilestream.iterable import _messages, _video_request
 
     row = _row(parquet, index)
     messages, _ = _messages(row)

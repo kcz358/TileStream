@@ -52,7 +52,7 @@ mkdir -p "${NODE_LOG_DIR}" || exit 1
 ARGS=(
   --nproc_per_node="$NPROC" --master_port="$PORT"
   --log-dir="$NODE_LOG_DIR" --redirects=3 --tee=0:3
-  -m aero_realtime.eval
+  -m tilestream.eval
   eval_config.backend.model="$MODEL"
   task="$GROUP"
   eval_config.output.dir="$OUT_ROOT"

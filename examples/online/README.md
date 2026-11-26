@@ -1,20 +1,20 @@
 # Proactive Stream Demo
 
-This is the `aero_realtime_stream` demo over plain vLLM, without Omni or TTS.
+This is the `tilestream` demo over plain vLLM, without Omni or TTS.
 
-Set `AERO_MODEL` to your `aero_realtime_stream` checkpoint or model ID, then
+Set `TILESTREAM_MODEL` to your `tilestream` checkpoint or model ID, then
 run from the repository root with `.venv-eval`:
 
 ```bash
-CUDA_VISIBLE_DEVICES=0 .venv-eval/bin/python -m aero_realtime.online \
-  --model "$AERO_MODEL" --video assets/demo.mp4 \
+CUDA_VISIBLE_DEVICES=0 .venv-eval/bin/python -m tilestream.online \
+  --model "$TILESTREAM_MODEL" --video assets/demo.mp4 \
   --fps 8 --max-model-len 262144 --port 8090
 ```
 
 Open `http://127.0.0.1:8090` and choose the fixed FPS before starting. The
 bundled demo video is the default input.
 
-Use `--parquet "$AERO_PARQUET" --data-folder "$AERO_DATA_FOLDER"` instead
+Use `--parquet "$TILESTREAM_PARQUET" --data-folder "$TILESTREAM_DATA_FOLDER"` instead
 of `--video` to select your caption dataset. Select a row before starting.
 Reference captions are displayed only; assistant annotations are never
 provided to inference. Timed user text from the row and messages typed during
@@ -44,7 +44,7 @@ than three windows terminates with an explicit error.
 
 ## WebSocket
 
-Connect to `/v1/aero/realtime` and wait for `session.created`.
+Connect to `/v1/tilestream/realtime` and wait for `session.created`.
 
 ```json
 {"type":"session.start","source":"file","row":0,"fps":8}
