@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from datasets import load_dataset
+from filelock import FileLock
 from huggingface_hub import snapshot_download
 from lmms_eval import utils
 
@@ -38,12 +39,15 @@ class DailyOmniTask(Task):
         if cache_dir:
             hf_home = Path(os.path.expanduser(os.getenv("HF_HOME", "~/.cache/huggingface")))
             media_dir = Path(utils.resolve_cache_dir(cache_dir, base_dir=str(hf_home)))
-            media_dir.mkdir(parents=True, exist_ok=True)
-            for archive in snapshot.glob("*.tar*"):
-                import tarfile
+            media_dir.parent.mkdir(parents=True, exist_ok=True)
+            with FileLock(str(media_dir) + ".lock"):
+                if not (media_dir / "Videos").is_dir():
+                    media_dir.mkdir(parents=True, exist_ok=True)
+                    for archive in snapshot.glob("*.tar*"):
+                        import tarfile
 
-                with tarfile.open(archive) as handle:
-                    handle.extractall(media_dir)
+                        with tarfile.open(archive) as handle:
+                            handle.extractall(media_dir)
         self.dataset = load_dataset(
             "json",
             data_files=str(snapshot / data_files),
