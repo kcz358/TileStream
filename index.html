@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TileStream: A Codec-Guided Omni Model</title>
+<meta name="description" content="TileStream unifies offline video QA and streaming audio-visual interaction with codec-guided RGB tiles, full spatial coverage, and one set of weights.">
+<meta property="og:title" content="TileStream: A Codec-Guided Omni Model">
+<meta property="og:description" content="Offline and streaming video understanding with 2.5-3.5x fewer visual tokens.">
+<meta property="og:image" content="https://kcz358.github.io/TileStream/images/overview.png">
+<meta name="theme-color" content="#087f72">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="masthead">
+  <div class="wrap">
+    <p class="venue">Offline video QA &middot; Streaming audio-visual interaction</p>
+    <h1>TileStream</h1>
+    <p class="subtitle">A Codec-Guided Omni Model for Offline and Streaming Video Understanding</p>
+    <p class="authors">Kaichen Zhang<sup>1</sup>, Wei Liu<sup>2</sup>, Wei Huang<sup>1</sup>, Peixian Chen<sup>2</sup>,<br class="desktop-break"> Weibo Gu<sup>2</sup>, Xing Sun<sup>2</sup>, Qiang Lin<sup>2</sup>, Xiaojuan Qi<sup>1</sup></p>
+    <p class="affiliations"><sup>1</sup>The University of Hong Kong &nbsp; <sup>2</sup>Tencent Youtu Lab</p>
+    <nav class="resources" aria-label="Project resources">
+      <a href="https://github.com/kcz358/TileStream">GitHub</a>
+      <a href="https://huggingface.co/kcz358/TileStream-9B">Model</a>
+      <a href="https://huggingface.co/datasets/kcz358/TileStream-Data">Dataset</a>
+      <a href="https://huggingface.co/spaces/kcz358/TileStream-Demo">Hugging Face Demo</a>
+    </nav>
+    <p class="release-note">Release pending. GitHub and Hugging Face links are reserved placeholders.</p>
+    <nav class="toc">
+      <a href="#overview">Overview</a>
+      <a href="#codec">Codec-Guided Tiles</a>
+      <a href="#demos">Streaming Demos</a>
+      <a href="#results">Results</a>
+      <a href="#data">Training Data</a>
+      <a href="#citation">Citation</a>
+    </nav>
+  </div>
+</header>
+
+<main class="wrap">
+
+<section id="overview">
+  <h2>One Model, Two Video Settings</h2>
+  <p>TileStream is a codec-guided omni model for offline video question answering and incremental audio-visual interaction. It merges predictable neighboring RGB regions into coarse tiles while keeping changing or detailed regions fine. Every sampled frame retains full spatial coverage, and the pretrained RGB vision encoder is reused without a codec-specific encoder.</p>
+  <div class="highlights">
+    <div><strong>2.5&ndash;3.5&times;</strong><span>fewer visual tokens</span></div>
+    <div><strong>3.0&times;</strong><span>lower TTFT at 256 frames</span></div>
+    <div><strong>3.1&ndash;4.6&times;</strong><span>more frames per context</span></div>
+    <div><strong>One stage</strong><span>10.2B post-training tokens</span></div>
+  </div>
+  <figure class="paper-figure">
+    <a href="images/overview.png"><img src="images/overview.png" width="2099" height="1054" alt="Comparison of codec representations, benchmark scores, context capacity, and live TileStream captioning and ASR." fetchpriority="high"></a>
+    <figcaption>Codec-guided RGB merging keeps the entire frame visible at adaptive spatial granularity.</figcaption>
+  </figure>
+  <h3>A shared causal stream</h3>
+  <p>Visual tiles, 25 audio tokens, user text, and model outputs are interleaved in one-second windows. The language model predicts silence or a response rate of 13, 25, or 50 tokens per second. Offline QA and incremental streaming share the same weights and format; streaming reuses the KV cache across windows.</p>
+  <figure class="paper-figure">
+    <a href="images/architecture.png"><img src="images/architecture.png" width="1854" height="940" alt="TileStream architecture with RGB tile merging, vision and audio encoders, and rate-controlled outputs on a shared language-model stream." loading="lazy"></a>
+  </figure>
+</section>
+
+<section id="codec">
+  <h2>Codec-Guided Tiles</h2>
+  <p>
+    Each clip below is tokenized exactly as in training (up to 256 frames, adaptive GOPs, maximum region side 256&nbsp;px).
+    The four panels show <b>(top-left)</b> the sampled input frame with its dense token count,
+    <b>(top-right)</b> the per-cell x265 bitcost with the merged regions outlined,
+    <b>(bottom-left)</b> the merged RGB tiles as seen by the vision encoder, where every region is reconstructed from its single 32&times;32 tile,
+    and <b>(bottom-right)</b> codec-guided patch selection at the same resolution, which drops most of each frame.
+    Numbers in each panel are visual tokens for that frame; GOP reference frames (I) are kept at full block resolution.
+  </p>
+  <div class="tabs" id="codec-tabs" role="tablist" aria-label="Codec clips"></div>
+  <figure class="player">
+    <video id="codec-video" controls muted loop playsinline preload="metadata" aria-label="Codec tile comparison"></video>
+    <figcaption id="codec-caption"></figcaption>
+  </figure>
+  <div class="chart-card">
+    <div class="chart-head">
+      <span>Visual tokens per frame</span>
+      <span class="legend"><i class="sw dense"></i>Dense <i class="sw merge"></i>Ours (merge) <i class="sw select"></i>Patch selection <i class="sw iframe"></i>GOP start</span>
+    </div>
+    <svg id="codec-chart" viewBox="0 0 900 180" preserveAspectRatio="none" role="img" aria-label="Tokens per frame"></svg>
+  </div>
+  <div class="table-scroll" tabindex="0" aria-label="Codec token comparison"><table class="data" id="codec-table"></table></div>
+</section>
+
+<section id="demos">
+  <h2>Streaming Demos</h2>
+  <p>
+    All demos are produced by the 3,200-step checkpoint in native streaming mode: the video and its original audio are replayed in real time,
+    one window per second at 8&nbsp;FPS with closed one-second GOPs, and the KV cache is reused across windows.
+    The model itself decides every second whether to stay silent or speak, and at what text rate.
+    User messages are inserted into the window of the second at which they are sent; no reference annotations are given to the model.
+    None of these videos are training videos.
+  </p>
+  <div class="tabs" id="demo-tabs" role="tablist" aria-label="Streaming demos"></div>
+  <div class="demo">
+    <div class="demo-left">
+      <video id="demo-video" controls playsinline preload="metadata" aria-label="TileStream streaming demo"></video>
+      <div class="stats" id="demo-stats"></div>
+    </div>
+    <div class="demo-right">
+      <div class="demo-meta" id="demo-meta"></div>
+      <ol class="transcript" id="demo-transcript"></ol>
+    </div>
+  </div>
+  <div class="table-scroll" tabindex="0" aria-label="Streaming demo measurements"><table class="data" id="demo-table"></table></div>
+</section>
+
+<section id="results">
+  <h2>Results Across Six Benchmarks</h2>
+  <p>Results use the 3,200-step checkpoint. Accuracy evaluation samples at most 256 frames with adaptive GOPs and never uses future frames for streaming questions. All baselines are reproduced under the paper's protocol.</p>
+  <div class="table-scroll" tabindex="0" aria-label="Benchmark results">
+    <table class="data benchmarks">
+      <caption>TileStream and its Qwen3.5-9B initialization</caption>
+      <thead><tr><th>Model</th><th>OVO-Bench</th><th>StreamingBench</th><th>Video-MME</th><th>Video-MME-v2 Acc.</th><th>DailyOmni</th><th>WorldSense</th></tr></thead>
+      <tbody>
+        <tr><td>Qwen3.5-9B</td><td>62.62</td><td>48.23</td><td><b>73.15</b></td><td>31.81</td><td>60.40</td><td>43.41</td></tr>
+        <tr class="ours"><td>TileStream</td><td><b>63.08</b></td><td><b>57.51</b></td><td>70.48</td><td><b>36.09</b></td><td><b>62.57</b></td><td><b>44.48</b></td></tr>
+      </tbody>
+    </table>
+  </div>
+  <p class="measurement-note">At 256 frames, median time to first token falls from 10.50 s to 3.51 s, excluding CPU codec preparation. Context-capacity and latency measurements use closed one-second GOPs with KV-cache reuse and forced response lengths. These are throughput measurements, not natural response-quality measurements.</p>
+  <p class="measurement-note">Comparisons with the base model measure the complete system, including audio and post-training differences. TileStream trails the base model on forward active responding and Video-MME. An 8 FPS stream still fills a 262K-token context after about 7.6 minutes; unbounded sessions require memory or eviction.</p>
+</section>
+
+<section id="data">
+  <h2>Single-Stage Post-Training</h2>
+  <p>
+    All 20 sources are converted to one timestamped format: a video with optional audio and a list of user and assistant text segments,
+    each placed in the one-second window of its timestamp. A single next-token loss over model outputs, including silence, covers every task.
+    The vision encoder and language model are initialized from Qwen3.5-9B, and the audio encoder from Qwen2-Audio. All modules are trained end to end on approximately 10.2B tokens and 2.16M samples.
+  </p>
+  <div class="two-col">
+    <div class="table-scroll" tabindex="0" aria-label="Training task mixture"><table class="data" id="mix-types"></table></div>
+    <div class="table-scroll" tabindex="0" aria-label="Training video sources"><table class="data" id="mix-sources"></table></div>
+  </div>
+  <h3>Examples by task</h3>
+  <p>One sample per task type, shown as the model sees it: user turns (blue) arrive at their timestamps and assistant turns (gray) are the supervised outputs; every other second is supervised as silence.</p>
+  <div class="tabs" id="data-tabs" role="tablist" aria-label="Training examples"></div>
+  <div class="demo">
+    <div class="demo-left">
+      <video id="data-video" controls playsinline preload="metadata" aria-label="Training data example"></video>
+    </div>
+    <div class="demo-right">
+      <div class="demo-meta" id="data-meta"></div>
+      <ol class="transcript" id="data-transcript"></ol>
+    </div>
+  </div>
+</section>
+
+<section id="notes">
+  <h2>Demo Protocol</h2>
+  <ul>
+    <li><b>Demo inference.</b> One vLLM engine per stream, context length 262,144 tokens, sampling with temperature 0.7, top-<i>p</i> 0.95, top-<i>k</i> 50. Frames are resized to at most 360,448 pixels and encoded with the x265 <code>ultrafast</code> preset.</li>
+    <li><b>Lag.</b> Measured from the end of each one-second capture window to the completion of that window's output, including CPU codec preparation. Because a window can only be closed after it is captured, the total delay from an event to the response is this lag plus up to one second.</li>
+    <li><b>Visual tokens.</b> &ldquo;Dense&rdquo; counts one token per 32&times;32 block for every sampled frame at the same resolution, as in the paper.</li>
+    <li><b>Codec visualizations.</b> Use the offline tokenizer (adaptive GOPs, <code>fast</code> preset) on 8-second clips, as in the qualitative figure of the paper.</li>
+  </ul>
+</section>
+
+<section id="citation">
+  <h2>Citation</h2>
+  <p>Publication metadata will be updated when the paper is released.</p>
+  <pre><code>@misc{zhang2026tilestream,
+  title={TileStream: A Codec-Guided Omni Model for
+         Offline and Streaming Video Understanding},
+  author={Kaichen Zhang and Wei Liu and Wei Huang and
+          Peixian Chen and Weibo Gu and Xing Sun and
+          Qiang Lin and Xiaojuan Qi},
+  year={2026},
+  note={Preprint; release pending}
+}</code></pre>
+</section>
+
+</main>
+<footer class="wrap">TileStream &middot; The University of Hong Kong &amp; Tencent Youtu Lab</footer>
+<script src="data.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
