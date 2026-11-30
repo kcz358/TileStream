@@ -37,7 +37,6 @@ _REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file
 for _p in (
     _REPO_ROOT,
     os.path.join(_REPO_ROOT, "src"),
-    os.path.join(_REPO_ROOT, "scripts", "data"),
 ):
     if _p not in sys.path:
         sys.path.insert(0, _p)

@@ -11,9 +11,6 @@
 TileStream is a proactive streaming audio-video language model with codec-aware
 sparse visual inputs and one aligned autoregressive stream.
 
-The sparse codec training architecture is documented in
-[docs/codec-training-design.md](docs/codec-training-design.md).
-
 ## Realtime Interaction
 
 ![Comparison of realtime multimodal architectures](assets/readme/realtime_compare.png)
