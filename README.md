@@ -218,17 +218,6 @@ The six paper benchmarks use `ovobench`, `streamingbench`, `videomme`,
 See [scripts/eval/README.md](scripts/eval/README.md) for cache preparation,
 data-parallel launchers, and baseline backends.
 
-## Project Website
-
-The static project website lives on the `gh-pages` branch. It includes codec
-visualizations, streaming videos with synchronized transcripts, training-data
-examples, and the paper's results. The branch contains a root `index.html`,
-local assets, and `.nojekyll`; no frontend build is required.
-
-After uploading both branches to `kcz358/TileStream`, configure GitHub Pages
-to deploy from the `gh-pages` branch and the `/(root)` folder. The planned URL
-is <https://kcz358.github.io/TileStream/>.
-
 ## Citation
 
 Publication metadata will be updated when the paper is released.
