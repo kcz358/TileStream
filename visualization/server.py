@@ -42,8 +42,8 @@ for _p in (
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
-DEFAULT_STREAM_CKPT = "/sn-post/kckczhang/checkpoints/aero-realtime-stream-qwen3-5-9B-init"
-DEFAULT_DATA_ROOT = "/sn-post/kckczhang/data/LLaVA-Video-178K"
+DEFAULT_STREAM_CKPT = os.environ.get("TILESTREAM_MODEL", "")
+DEFAULT_DATA_ROOT = os.environ.get("TILESTREAM_DATA_FOLDER", ".")
 with open(os.path.join(_REPO_ROOT, "src", "tilestream", "configs", "backend", "tilestream_vllm.yaml")) as _config_file:
     DEFAULT_CODEC_CONFIG = yaml.safe_load(_config_file)["codec"]
 DEFAULT_CODEC_CONFIG["mode"] = "merge"
@@ -570,6 +570,8 @@ def _build_frames_response(body: dict) -> dict:
     data_folder = body.get("data_folder") or DEFAULT_DATA_ROOT
     model_type = body.get("model_type") or "stream"
     processor_name = body.get("processor_name") or DEFAULT_STREAM_CKPT
+    if not processor_name:
+        raise ValueError("Set --model or TILESTREAM_MODEL to a TileStream checkpoint or model ID")
     frame_side = int(body.get("frame_side") or 512)
     codec_config = _parse_codec_config(body.get("codec_config"))
 
@@ -1210,26 +1212,35 @@ $("rowSelect").onchange = (e) => { if (e.target.value !== "") loadSample(parseIn
 $("index").onchange = (e) => loadSample(parseInt(e.target.value || "0", 10));
 
 $("parquet").value = "";
-$("dataFolder").value = "/sn-post/kckczhang/data/LLaVA-Video-178K";
+$("dataFolder").value = __DEFAULT_DATA_FOLDER__;
 </script>
 </body>
 </html>
 """
 INDEX_HTML = INDEX_HTML.replace(
     "__DEFAULT_CODEC_YAML__", yaml.safe_dump({"codec": DEFAULT_CODEC_CONFIG}, sort_keys=False)
-)
+).replace("__DEFAULT_DATA_FOLDER__", json.dumps(DEFAULT_DATA_ROOT))
 
 
 def main() -> int:
+    global INDEX_HTML, DEFAULT_STREAM_CKPT, DEFAULT_DATA_ROOT
+
     import argparse
 
     parser = argparse.ArgumentParser(description="Aero Realtime data visualizer")
     parser.add_argument("--host", default="0.0.0.0")
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--parquet", default="", help="prefill the parquet path in the UI")
+    parser.add_argument("--model", default=DEFAULT_STREAM_CKPT)
+    parser.add_argument("--data-folder", default=DEFAULT_DATA_ROOT)
     args = parser.parse_args()
 
-    global INDEX_HTML
+    INDEX_HTML = INDEX_HTML.replace(
+        f'$("dataFolder").value = {json.dumps(DEFAULT_DATA_ROOT)};',
+        f'$("dataFolder").value = {json.dumps(args.data_folder)};',
+    )
+    DEFAULT_STREAM_CKPT = args.model
+    DEFAULT_DATA_ROOT = args.data_folder
     if args.parquet:
         INDEX_HTML = INDEX_HTML.replace(
             '$("parquet").value = "";', f'$("parquet").value = {json.dumps(args.parquet)};'

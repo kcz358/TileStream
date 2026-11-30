@@ -1,5 +1,10 @@
 # Evaluation
 
+Preparing a codec cache in advance is recommended to speed up inference.
+Set `CODEC_CACHE` for `run_dp.sh`, or `eval_config.backend.codec_cache_root`
+for the Hydra entry point, to your cache directory. Cache preparation and
+inference must use the same codec settings.
+
 ## Video benchmarks
 
 Use `task=videobench` to run VideoMME, LVBench, VideoMME-v2, TimeLens
@@ -7,7 +12,6 @@ Use `task=videobench` to run VideoMME, LVBench, VideoMME-v2, TimeLens
 LMMs-Eval YAML directly and reuses its dataset, prompts, and scoring.
 
 ```bash
-source /frankweiliu/kckczhang/.cache/eval_cache_env.sh
 NPROC=8 BATCH=1 scripts/eval/run_dp.sh "$TILESTREAM_MODEL_PATH" videobench
 ```
 
@@ -22,7 +26,6 @@ for Daily-Omni. Both answer after streaming the full video and audio; Daily-Omni
 uses the official prompt and choice-letter parser with the released WAV audio.
 
 ```bash
-source /frankweiliu/kckczhang/.cache/eval_cache_env.sh
 NPROC=8 BATCH=1 scripts/eval/run_dp.sh "$TILESTREAM_MODEL_PATH" worldsense
 NPROC=8 BATCH=1 scripts/eval/run_dp.sh "$TILESTREAM_MODEL_PATH" dailyomni
 ```
@@ -39,15 +42,10 @@ answer token per 80 ms silent audio chunk. Task prompts and scoring stay
 unchanged.
 
 ```bash
-source /frankweiliu/kckczhang/.cache/eval_cache_env.sh
-export HF_HOME=/sn-post/kckczhang/.cache/huggingface
-CODEC_CACHE=/frankweiliu/kckczhang/.cache/aero_codec_eval NPROC=8 BATCH=1 \
-  scripts/eval/run_dp.sh \
-  /frankweiliu/kckczhang/output/aero_realtime_vl4b_128frames_128k/checkpoint-2000-merged \
+NPROC=8 BATCH=1 scripts/eval/run_dp.sh "$AERO_MODEL_PATH" \
   ovobench backend=aero_realtime_vllm
 ```
 
-The default full-frame codec settings match the existing `e9a29c32` cache.
 Cached frames are restored and uniformly limited to 128; sparse select/merge
 patches are not used as dense video. A cache miss uses existing preprocessing.
 `eval_config.backend.max_tokens` controls the answer budget (default 128).
@@ -80,9 +78,9 @@ limit is 131072 because it encodes each frame without temporal pairing.
 
 ```bash
 VLLM_WORKER_MULTIPROC_METHOD=spawn NPROC=8 BATCH=1 scripts/eval/run_dp.sh \
-  /frankweiliu/kckczhang/checkpoints/JoyAI-VL-Interaction ovobench backend=joyai_vllm
+  jdopensource/JoyAI-VL-Interaction ovobench backend=joyai_vllm
 NPROC=8 BATCH=1 scripts/eval/run_dp.sh \
-  /frankweiliu/kckczhang/checkpoints/Mage-VL ovobench backend=mage_transformers
+  microsoft/Mage-VL ovobench backend=mage_transformers
 ```
 
 ## Legacy Aero Shards

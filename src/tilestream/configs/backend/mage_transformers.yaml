@@ -4,6 +4,6 @@ defaults:
   - _self_
 
 name: mage_transformers
-model: /frankweiliu/kckczhang/checkpoints/Mage-VL
+model: microsoft/Mage-VL
 max_model_len: 131072
 attn_implementation: sdpa

@@ -4,7 +4,7 @@ defaults:
   - _self_
 
 name: qwen3_omni_vllm
-model: /frankweiliu/kckczhang/checkpoints/Qwen3-Omni-30B-A3B-Instruct-chat-template
+model: Qwen/Qwen3-Omni-30B-A3B-Instruct
 limit_mm_per_prompt:
   video: 1
   audio: 1

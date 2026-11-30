@@ -3,6 +3,6 @@ defaults:
   - qwen_vllm
   - _self_
 
-model: /frankweiliu/kckczhang/checkpoints/JoyAI-VL-Interaction
+model: jdopensource/JoyAI-VL-Interaction
 engine_kwargs:
   dtype: bfloat16

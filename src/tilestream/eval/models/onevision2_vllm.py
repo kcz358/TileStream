@@ -36,6 +36,13 @@ class OneVision2Codec:
     """Trims clips and runs the checkpoint's own codec pipeline into its on-disk cache."""
 
     def __init__(self, model_path: str, cache_dir: str, max_pixels: int) -> None:
+        if not Path(model_path).is_dir():
+            from huggingface_hub import snapshot_download
+
+            model_path = snapshot_download(
+                repo_id=model_path,
+                allow_patterns=["*.py", "preprocessor_config.json"],
+            )
         self.model_path = model_path
         self.cache_dir = Path(cache_dir)
         os.environ["ONLINE_CODEC_CACHE_DIR"] = str(self.cache_dir)

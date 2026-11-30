@@ -45,7 +45,6 @@ class MageTransformersModel(QwenVLLMModel):
         self._processor = AutoProcessor.from_pretrained(
             self.model_path,
             trust_remote_code=True,
-            local_files_only=True,
         )
         self._processor.image_processor.do_resize = False
         self._tokenizer = self._processor.tokenizer
@@ -53,7 +52,6 @@ class MageTransformersModel(QwenVLLMModel):
         self._hf_model = AutoModelForCausalLM.from_pretrained(
             self.model_path,
             trust_remote_code=True,
-            local_files_only=True,
             dtype=torch.bfloat16,
             device_map={"": torch.cuda.current_device()},
             attn_implementation=self._attn_implementation,

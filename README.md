@@ -100,6 +100,10 @@ fork. Install the `eval` extra (`pip install -e ".[eval]"`) and run the packaged
 Hydra entry point; `task/` selects the benchmark and `eval_config.backend`
 selects the vLLM engine settings.
 
+Preparing a codec cache in advance is recommended to speed up inference.
+Set `eval_config.backend.codec_cache_root` to your cache directory, using
+the same codec settings for cache preparation and inference.
+
 ```bash
 python -m tilestream.eval \
   eval_config.backend.model="$TILESTREAM_MODEL" \

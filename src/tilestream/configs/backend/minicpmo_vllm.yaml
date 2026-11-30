@@ -4,7 +4,7 @@ defaults:
   - _self_
 
 name: minicpmo_vllm
-model: /frankweiliu/kckczhang/checkpoints/MiniCPM-o-4_5-vllm
+model: openbmb/MiniCPM-o-4_5
 max_model_len: 40960
 max_num_batched_tokens: 40960
 limit_mm_per_prompt:

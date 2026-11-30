@@ -34,6 +34,13 @@ class Qwen3OmniVLLMModel(QwenVLLMModel):
     def enable_audio(self) -> bool:
         return self._enable_audio
 
+    def _ensure_llm(self, concurrency: int) -> None:
+        super()._ensure_llm(concurrency)
+        if not self._tokenizer.chat_template:
+            from transformers import AutoProcessor
+
+            self._tokenizer.chat_template = AutoProcessor.from_pretrained(self.model_path).chat_template
+
     def _window_content(self) -> list[dict]:
         content = super()._window_content()
         if self.enable_audio:
