@@ -11,7 +11,7 @@
 </p>
 
 <p align="center">
-  Kaichen Zhang, Wei Liu, Wei Huang, Peixian Chen, Weibo Gu, Xing Sun, Qiang Lin, Xiaojuan Qi<br>
+  Kaichen Zhang, Wei Liu, Wei Huang, Peixian Chen, Weibo Gu, Xing Sun, Xiaojuan Qi<br>
   The University of Hong Kong &amp; Tencent Youtu Lab
 </p>
 
@@ -236,7 +236,7 @@ Publication metadata will be updated when the paper is released.
 ```bibtex
 @misc{zhang2026tilestream,
   title={TileStream: A Codec-Guided Omni Model for Offline and Streaming Video Understanding},
-  author={Kaichen Zhang and Wei Liu and Wei Huang and Peixian Chen and Weibo Gu and Xing Sun and Qiang Lin and Xiaojuan Qi},
+  author={Kaichen Zhang and Wei Liu and Wei Huang and Peixian Chen and Weibo Gu and Xing Sun and Xiaojuan Qi},
   year={2026},
   note={Preprint; release pending}
 }
