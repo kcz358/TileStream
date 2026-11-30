@@ -60,6 +60,19 @@ stops before the expanded multimodal context would exceed the token limit.
 See [examples/online/README.md](examples/online/README.md) for caption dataset
 options, camera requirements, and the WebSocket protocol.
 
+## Offline Demo
+
+Run inference on a video file without starting a server:
+
+```bash
+CUDA_VISIBLE_DEVICES=0 .venv-eval/bin/python examples/offline/demo.py \
+  --model "$TILESTREAM_MODEL" --video assets/demo.mp4 \
+  --question "Describe what is happening." --fps 8
+```
+
+The demo reuses the evaluation stream model and prints each second's output.
+See [examples/offline/README.md](examples/offline/README.md) for options.
+
 ## Training
 
 Training uses the main branch of
