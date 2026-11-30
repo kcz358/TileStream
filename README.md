@@ -1,31 +1,102 @@
 <h1 align="center">TileStream</h1>
 
+<h3 align="center">A Codec-Guided Omni Model for Offline and Streaming Video Understanding</h3>
+
 <p align="center">
-  <a href="https://kcz358.github.io/aero-realtime/"><img src="https://img.shields.io/badge/%E2%96%B6%20Project-Website-00a99d" alt="Project Website"></a>
-  <a href="https://huggingface.co/spaces/kcz358/aero-realtime-demo"><img src="https://img.shields.io/badge/%F0%9F%9A%80%20Demo-HF%20Space-9d4edd" alt="Demo"></a>
-  <a href="https://huggingface.co/kcz358/aero-realtime-4B"><img src="https://img.shields.io/badge/%F0%9F%A4%97%20Model-aero--realtime--4B-yellow" alt="Model"></a>
-  <a href="https://huggingface.co/datasets/kcz358/aero-realtime-data"><img src="https://img.shields.io/badge/%F0%9F%A4%97%20Dataset-aero--realtime--data-blue" alt="Dataset"></a>
-  <a href="https://github.com/kcz358/aero-realtime"><img src="https://img.shields.io/badge/%3C%2F%3E%20Code-GitHub-181717?logo=github" alt="Code"></a>
+  <a href="https://kcz358.github.io/TileStream/"><img src="https://img.shields.io/badge/Project-Website-087f72" alt="Project Website"></a>
+  <a href="https://github.com/kcz358/TileStream"><img src="https://img.shields.io/badge/Code-GitHub-181717?logo=github" alt="Code"></a>
+  <a href="https://huggingface.co/kcz358/TileStream-9B"><img src="https://img.shields.io/badge/Model-TileStream--9B-e9b949" alt="Model"></a>
+  <a href="https://huggingface.co/datasets/kcz358/TileStream-Data"><img src="https://img.shields.io/badge/Dataset-TileStream--Data-2870a8" alt="Dataset"></a>
+  <a href="https://huggingface.co/spaces/kcz358/TileStream-Demo"><img src="https://img.shields.io/badge/Demo-HF%20Space-c24d6d" alt="Demo"></a>
 </p>
 
-TileStream is a proactive streaming audio-video language model with codec-aware
-sparse visual inputs and one aligned autoregressive stream.
+<p align="center">
+  Kaichen Zhang, Wei Liu, Wei Huang, Peixian Chen, Weibo Gu, Xing Sun, Qiang Lin, Xiaojuan Qi<br>
+  The University of Hong Kong &amp; Tencent Youtu Lab
+</p>
 
-## Realtime Interaction
+> Release pending. The project website, GitHub repository, Hugging Face model,
+> dataset, and demo links above are placeholders under `kcz358`.
 
-![Comparison of realtime multimodal architectures](assets/readme/realtime_compare.png)
+TileStream is a codec-guided omni model for offline video question answering
+and incremental audio-visual interaction. It merges predictable RGB regions
+before visual encoding, retaining full spatial coverage of every sampled frame.
+Visual tiles, aligned audio, user text, and model outputs share a causal stream
+of one-second windows, with one set of weights for both settings.
 
-Turn-based models separate input prefill from output decoding. Micro-turn
-systems shorten that boundary but repeatedly restart interaction. TileStream
-instead advances audio, video, silence, and lexical output on one causal clock.
+![TileStream at a glance](assets/readme/tilestream_overview.png)
+
+## Highlights
+
+- **Codec-guided RGB merging:** x265 bitcost allocates fine tiles to changing or
+  detailed regions and coarse tiles to predictable regions. No region is dropped
+  and no codec-specific vision encoder is introduced.
+- **Unified offline and streaming inference:** one-second windows interleave
+  video, 25 audio tokens, user text, and model output. Incremental streaming
+  reuses the KV cache instead of re-encoding past windows.
+- **Model-controlled responses:** ordinary next-token prediction selects silence
+  or a text rate of 13, 25, or 50 tokens per second, without a separate event gate.
+- **Single-stage post-training:** Qwen3.5-9B vision and language modules and a
+  Qwen2-Audio encoder are trained end to end on approximately 10.2B tokens from
+  20 sources and 2.16M samples.
 
 ## Model Architecture
 
-![TileStream model architecture](assets/readme/model_architecture.png)
+![TileStream model architecture](assets/readme/tilestream_architecture.png)
 
-Each one-second window contains codec video patches, optional audio, user text,
-and a silence or text-rate decision. The model generates up to 13, 25, or 50
-content tokens for that second while retaining the same inference request.
+Each merged RGB rectangle is resized to 32 x 32 pixels and passed through the
+pretrained vision encoder to produce one visual token. GOP reference frames
+keep their full grid; non-reference frames are merged according to codec bitcost.
+Adaptive GOPs are used for offline tokenization, while closed one-second GOPs
+support causal streaming.
+
+```text
+Window k: [codec RGB tiles] [audio x25] [user text] [silence or rate + response]
+```
+
+## Results
+
+The following results use the 3,200-step checkpoint and the evaluation protocol
+in the paper. Accuracy evaluation uses at most 256 sampled frames and adaptive
+GOPs, with no future frames for streaming questions.
+
+| Model | OVO-Bench | StreamingBench | Video-MME | Video-MME-v2 Acc. | DailyOmni | WorldSense |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Qwen3.5-9B | 62.62 | 48.23 | **73.15** | 31.81 | 60.40 | 43.41 |
+| TileStream | **63.08** | **57.51** | 70.48 | **36.09** | **62.57** | **44.48** |
+
+TileStream uses **2.5-3.5x fewer visual tokens** across the six benchmarks.
+For a 256-frame prefix, median time to first token falls from **10.50 s to
+3.51 s**. A fixed 262K-token context holds **3.1-4.6x more frames** at
+8-24 FPS under the evaluated streaming configurations.
+
+Latency comparisons exclude CPU codec preprocessing and use forced response
+lengths to measure throughput. Comparisons with Qwen3.5-9B measure the complete
+system, including different audio and post-training data, not tokenization
+alone. TileStream trails the base model on OVO forward active responding and
+Video-MME; it does not provide unbounded context or memory eviction.
+
+## Setup
+
+Inference requires a CUDA environment, the TileStream vLLM fork, and
+`codec-video-prep`. The evaluation and training environments are separate.
+The model release is pending; set `TILESTREAM_MODEL` to an existing local
+TileStream checkpoint with `model_type=tilestream` until it is uploaded.
+
+```bash
+git clone https://github.com/kcz358/TileStream.git
+cd TileStream
+export TILESTREAM_MODEL=/path/to/tilestream-checkpoint
+```
+
+For a local evaluation environment, clone the vLLM fork beside this repository
+and use the existing installer, which reuses precompiled CUDA kernels:
+
+```bash
+git clone --branch tilestream-v0.1.0 https://github.com/kcz358/vllm.git ../vllm
+bash scripts/install/install_eval.sh
+source .venv-eval/bin/activate
+```
 
 ## Docker Images
 
@@ -40,10 +111,9 @@ docker build --network host -f docker/Dockerfile.train -t tilestream:train .
 
 ## Online Demo
 
-The proactive streaming-caption demo uses the TileStream vLLM fork directly. It
-keeps one resumable inference request per session, accepts one-second audio
-and video windows, and lets the model choose silence or a text rate each
-second. It does not require `vllm-omni` or TTS.
+The online demo keeps one resumable inference request per session, accepts
+one-second audio and video windows, and lets the model choose silence or a
+text rate each second.
 
 ```bash
 CUDA_VISIBLE_DEVICES=0 .venv-eval/bin/python -m tilestream.online \
@@ -130,25 +200,44 @@ torchrun --nproc_per_node=8 -m tilestream.eval \
   eval_config.output.dir=$PWD/results/ovobench
 ```
 
-Available task groups are `ovobench`, `streamingbench`, `streamarena`,
-`proactive_video_qa`, and `omnimmi`. Override any `eval_config` field on the
-command line, e.g. `eval_config.backend.tensor_parallel_size=2` or
-`eval_config.task.limit=100`.
+For codec-guided merging with a 256-frame cap, add these overrides. The
+preprocessor uses adaptive GOPs for merge mode:
 
-The `scripts/eval/` shard runner is the legacy `vllm-omni` path and is kept for
-reference only.
+```bash
+python -m tilestream.eval \
+  eval_config.backend.model="$TILESTREAM_MODEL" \
+  task=streamingbench \
+  eval_config.backend.codec.mode=merge \
+  eval_config.backend.codec.frame_sampling_mode=fps \
+  eval_config.backend.codec.max_frames=256
+```
+
+The six paper benchmarks use `ovobench`, `streamingbench`, `videomme`,
+`videomme_v2`, `dailyomni`, and `worldsense`. Other packaged groups include
+`streamarena`, `proactive_video_qa`, `omnimmi`, and `fpsbench`.
+See [scripts/eval/README.md](scripts/eval/README.md) for cache preparation,
+data-parallel launchers, and baseline backends.
+
+## Project Website
+
+The static project website lives on the `gh-pages` branch. It includes codec
+visualizations, streaming videos with synchronized transcripts, training-data
+examples, and the paper's results. The branch contains a root `index.html`,
+local assets, and `.nojekyll`; no frontend build is required.
+
+After uploading both branches to `kcz358/TileStream`, configure GitHub Pages
+to deploy from the `gh-pages` branch and the `/(root)` folder. The planned URL
+is <https://kcz358.github.io/TileStream/>.
 
 ## Citation
 
-If you find this work useful, please cite:
+Publication metadata will be updated when the paper is released.
 
 ```bibtex
-@misc{zhang2026aerorealtimefullyaligned,
-      title={Aero Realtime: Fully Aligned Input-Output Streams for Low-Latency Streaming Multimodal Generation}, 
-      author={Kaichen Zhang and Wei Huang and Keming Wu and Bo Li and Xiaojuan Qi},
-      year={2026},
-      eprint={2608.08469},
-      archivePrefix={arXiv},
-      primaryClass={cs.AI},
-      url={https://arxiv.org/abs/2608.08469}
+@misc{zhang2026tilestream,
+  title={TileStream: A Codec-Guided Omni Model for Offline and Streaming Video Understanding},
+  author={Kaichen Zhang and Wei Liu and Wei Huang and Peixian Chen and Weibo Gu and Xing Sun and Qiang Lin and Xiaojuan Qi},
+  year={2026},
+  note={Preprint; release pending}
 }
+```
