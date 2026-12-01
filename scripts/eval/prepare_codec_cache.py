@@ -8,7 +8,7 @@ safetensors under ``<cache_root>/<sha256(codec)>``. The eval
 runtime reads those directly, so ``TileStreamModel.preprocess`` no longer decodes
 video on the fly for prefetched units.
 
-The codec config must match ``eval_config.backend.codec`` byte for byte because
+The resolved codec mapping must match ``eval_config.backend.codec`` because
 the cache key is its canonical ``sha256`` (defaults to the packaged backend).
 """
 
@@ -114,7 +114,7 @@ def _collect_tasks(
 
     from tilestream.eval.task import Task
 
-    tasks_dir = ROOT / "src" / "aero_realtime" / "eval" / "tasks"
+    tasks_dir = ROOT / "src" / "tilestream" / "eval" / "tasks"
     manager = TaskManager(include_path=str(tasks_dir), include_defaults=False)
     collector = _PathCollector()
     for name in task_names:
@@ -166,7 +166,7 @@ def main() -> int:
         default=str(
             ROOT
             / "src"
-            / "aero_realtime"
+            / "tilestream"
             / "configs"
             / "backend"
             / "tilestream_vllm.yaml"
