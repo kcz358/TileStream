@@ -13,8 +13,7 @@ Upload this `gh-pages` branch to `kcz358/TileStream`, then open the repository's
 - Branch: **gh-pages**
 - Folder: **/(root)**
 
-The planned address is `https://kcz358.github.io/TileStream/`. GitHub and Hugging
-Face resource links are placeholders under `kcz358` until the release.
+Project website: `https://kcz358.github.io/TileStream/`.
 
 ## Local Preview
 
