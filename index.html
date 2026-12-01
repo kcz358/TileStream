@@ -125,14 +125,39 @@
 
 <section id="results">
   <h2>Results Across Six Benchmarks</h2>
-  <p>Results use the 3,200-step checkpoint. Accuracy evaluation samples at most 256 frames with adaptive GOPs and never uses future frames for streaming questions. All baselines are reproduced under the paper's protocol.</p>
-  <div class="table-scroll" tabindex="0" aria-label="Benchmark results">
-    <table class="data benchmarks">
-      <caption>TileStream and its Qwen3.5-9B initialization</caption>
-      <thead><tr><th>Model</th><th>OVO-Bench</th><th>StreamingBench</th><th>Video-MME</th><th>Video-MME-v2 Acc.</th><th>DailyOmni</th><th>WorldSense</th></tr></thead>
+  <p>TileStream results use the 3,200-step checkpoint. TileStream accuracy evaluation samples at most 256 frames with adaptive GOPs and never uses future frames for streaming questions. All baselines are reproduced under the paper's protocol.</p>
+  <h3>Streaming Video Understanding</h3>
+  <div class="table-scroll" tabindex="0" aria-label="Streaming benchmark results">
+    <table class="data">
+      <caption>Streaming benchmark averages</caption>
+      <thead><tr><th>Model</th><th>OVO-Bench</th><th>StreamingBench</th></tr></thead>
       <tbody>
-        <tr><td>Qwen3.5-9B</td><td>62.62</td><td>48.23</td><td><b>73.15</b></td><td>31.81</td><td>60.40</td><td>43.41</td></tr>
-        <tr class="ours"><td>TileStream</td><td><b>63.08</b></td><td><b>57.51</b></td><td>70.48</td><td><b>36.09</b></td><td><b>62.57</b></td><td><b>44.48</b></td></tr>
+        <tr><td>Qwen3-VL-8B</td><td>56.84</td><td>48.94</td></tr>
+        <tr><td>Qwen3-Omni-30B</td><td>61.09</td><td>47.30</td></tr>
+        <tr><td>InternVL3.5-8B</td><td>56.14</td><td>51.41</td></tr>
+        <tr><td>JoyAI-VL-Interaction</td><td>60.57</td><td>49.65</td></tr>
+        <tr><td>Mage-VL (256 full frames)</td><td>55.49</td><td>47.09</td></tr>
+        <tr><td>AURA</td><td>61.70</td><td>56.81</td></tr>
+        <tr><td>MiniCPM-o 4.5</td><td>57.20</td><td>49.60</td></tr>
+        <tr><td>Realtime-Venus-Omni</td><td>62.99</td><td>56.36</td></tr>
+        <tr><td>LLaVA-OV-2</td><td>53.24</td><td>43.58</td></tr>
+        <tr><td>Mage-VL (codec input)</td><td>53.04</td><td>42.45</td></tr>
+        <tr><td>Qwen3.5-9B</td><td>62.62</td><td>48.23</td></tr>
+        <tr class="ours"><td>TileStream</td><td><b>63.08</b></td><td><b>57.51</b></td></tr>
+      </tbody>
+    </table>
+  </div>
+  <h3>Offline and Audio-Visual Understanding</h3>
+  <div class="table-scroll" tabindex="0" aria-label="Offline and audio-visual benchmark results">
+    <table class="data benchmarks">
+      <caption>Offline and audio-visual benchmark results</caption>
+      <thead><tr><th>Model</th><th>Video-MME</th><th>Video-MME-v2 Acc.</th><th>DailyOmni</th><th>WorldSense</th></tr></thead>
+      <tbody>
+        <tr><td>JoyAI-VL-Interaction</td><td>71.22</td><td>29.63</td><td>57.14</td><td>44.10</td></tr>
+        <tr><td>Mage-VL</td><td>69.67</td><td>28.69</td><td>54.89</td><td><b>45.24</b></td></tr>
+        <tr><td>InternVL3.5-8B</td><td>66.11</td><td>25.63</td><td>51.96</td><td>39.82</td></tr>
+        <tr><td>Qwen3.5-9B</td><td><b>73.15</b></td><td>31.81</td><td>60.40</td><td>43.41</td></tr>
+        <tr class="ours"><td>TileStream</td><td>70.48</td><td><b>36.09</b></td><td><b>62.57</b></td><td>44.48</td></tr>
       </tbody>
     </table>
   </div>
