@@ -15,9 +15,6 @@
   The University of Hong Kong &amp; Tencent Youtu Lab
 </p>
 
-> Release pending. The project website, GitHub repository, Hugging Face model,
-> dataset, and demo links above are placeholders under `kcz358`.
-
 TileStream is a codec-guided omni model for offline video question answering
 and incremental audio-visual interaction. It merges predictable RGB regions
 before visual encoding, retaining full spatial coverage of every sampled frame.
@@ -80,8 +77,7 @@ Video-MME; it does not provide unbounded context or memory eviction.
 
 Inference requires a CUDA environment, the TileStream vLLM fork, and
 `codec-video-prep`. The evaluation and training environments are separate.
-The model release is pending; set `TILESTREAM_MODEL` to an existing local
-TileStream checkpoint with `model_type=tilestream` until it is uploaded.
+Set `TILESTREAM_MODEL` to a TileStream checkpoint with `model_type=tilestream`.
 
 ```bash
 git clone https://github.com/kcz358/TileStream.git
@@ -220,13 +216,11 @@ data-parallel launchers, and baseline backends.
 
 ## Citation
 
-Publication metadata will be updated when the paper is released.
-
 ```bibtex
 @misc{zhang2026tilestream,
   title={TileStream: A Codec-Guided Omni Model for Offline and Streaming Video Understanding},
   author={Kaichen Zhang and Wei Liu and Wei Huang and Peixian Chen and Weibo Gu and Xing Sun and Xiaojuan Qi},
   year={2026},
-  note={Preprint; release pending}
+  note={Preprint}
 }
 ```
