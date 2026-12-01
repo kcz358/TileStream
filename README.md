@@ -53,14 +53,37 @@ Window k: [codec RGB tiles] [audio x25] [user text] [silence or rate + response]
 
 ## Results
 
-The following results use the 3,200-step checkpoint and the evaluation protocol
-in the paper. Accuracy evaluation uses at most 256 sampled frames and adaptive
-GOPs, with no future frames for streaming questions.
+TileStream results use the 3,200-step checkpoint and the evaluation protocol
+in the paper. TileStream accuracy evaluation uses at most 256 sampled frames
+and adaptive GOPs, with no future frames for streaming questions. All baselines
+are reproduced under the paper's protocol.
 
-| Model | OVO-Bench | StreamingBench | Video-MME | Video-MME-v2 Acc. | DailyOmni | WorldSense |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Qwen3.5-9B | 62.62 | 48.23 | **73.15** | 31.81 | 60.40 | 43.41 |
-| TileStream | **63.08** | **57.51** | 70.48 | **36.09** | **62.57** | **44.48** |
+### Streaming Video Understanding
+
+| Model | OVO-Bench | StreamingBench |
+| --- | ---: | ---: |
+| Qwen3-VL-8B | 56.84 | 48.94 |
+| Qwen3-Omni-30B | 61.09 | 47.30 |
+| InternVL3.5-8B | 56.14 | 51.41 |
+| JoyAI-VL-Interaction | 60.57 | 49.65 |
+| Mage-VL (256 full frames) | 55.49 | 47.09 |
+| AURA | 61.70 | 56.81 |
+| MiniCPM-o 4.5 | 57.20 | 49.60 |
+| Realtime-Venus-Omni | 62.99 | 56.36 |
+| LLaVA-OV-2 | 53.24 | 43.58 |
+| Mage-VL (codec input) | 53.04 | 42.45 |
+| Qwen3.5-9B | 62.62 | 48.23 |
+| **TileStream** | **63.08** | **57.51** |
+
+### Offline and Audio-Visual Understanding
+
+| Model | Video-MME | Video-MME-v2 Acc. | DailyOmni | WorldSense |
+| --- | ---: | ---: | ---: | ---: |
+| JoyAI-VL-Interaction | 71.22 | 29.63 | 57.14 | 44.10 |
+| Mage-VL | 69.67 | 28.69 | 54.89 | **45.24** |
+| InternVL3.5-8B | 66.11 | 25.63 | 51.96 | 39.82 |
+| Qwen3.5-9B | **73.15** | 31.81 | 60.40 | 43.41 |
+| **TileStream** | 70.48 | **36.09** | **62.57** | 44.48 |
 
 TileStream uses **2.5-3.5x fewer visual tokens** across the six benchmarks.
 For a 256-frame prefix, median time to first token falls from **10.50 s to
