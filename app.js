@@ -74,8 +74,73 @@ function drawChart(c) {
 
 function initCodec() {
   const list = D.codec;
+  const video = $("codec-video"), viewer = $("codec-viewer"), fullscreen = $("codec-fullscreen");
+  let selected, frameRequest, lastFrame = -1;
+
+  function updateLabels(time = video.currentTime) {
+    if (!selected) return;
+    const duration = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : selected.frames / 8;
+    const index = Math.min(selected.frames - 1, Math.max(0, Math.floor(time * selected.frames / duration + 0.00001)));
+    if (index === lastFrame) return;
+    lastFrame = index;
+    $("codec-dense-count").textContent = `${fmt(selected.dense)} tokens`;
+    $("codec-merge-count").textContent = `${fmt(selected.merge_series[index])} tokens`;
+    $("codec-select-count").textContent = `${fmt(selected.select_series[index])} tokens`;
+    $("codec-frame-meta").textContent = `Frame ${index + 1} / ${selected.frames}${selected.gop_frames.includes(index) ? " · GOP reference (I)" : ""}`;
+  }
+
+  function updateSize() {
+    const ratio = video.videoWidth && video.videoHeight ? video.videoWidth / video.videoHeight : 800 / 448;
+    viewer.style.setProperty("--codec-ratio", ratio);
+    viewer.style.setProperty("--codec-fit-width", `${Math.max(1, window.innerHeight - 94) * ratio}px`);
+  }
+
+  function cancelFrame() {
+    if (frameRequest !== undefined) video.cancelVideoFrameCallback(frameRequest);
+    frameRequest = undefined;
+  }
+
+  function followFrame() {
+    if (!video.requestVideoFrameCallback || frameRequest !== undefined) return;
+    frameRequest = video.requestVideoFrameCallback((now, metadata) => {
+      frameRequest = undefined;
+      updateLabels(metadata.mediaTime);
+      if (!video.paused && !video.ended) followFrame();
+    });
+  }
+
+  video.addEventListener("loadedmetadata", () => { updateSize(); updateLabels(0); });
+  video.addEventListener("loadeddata", () => updateLabels());
+  video.addEventListener("play", followFrame);
+  video.addEventListener("pause", () => { cancelFrame(); updateLabels(); });
+  video.addEventListener("seeked", () => { cancelFrame(); updateLabels(); if (!video.paused) followFrame(); });
+  video.addEventListener("timeupdate", () => { if (!video.requestVideoFrameCallback || video.paused) updateLabels(); });
+  window.addEventListener("resize", updateSize);
+  if (viewer.requestFullscreen && document.fullscreenEnabled) {
+    fullscreen.hidden = false;
+    video.controlsList?.add("nofullscreen");
+    fullscreen.onclick = async () => {
+      try {
+        if (document.fullscreenElement === viewer) await document.exitFullscreen();
+        else await viewer.requestFullscreen();
+      } catch {
+        fullscreen.focus();
+      }
+    };
+    document.addEventListener("fullscreenchange", () => {
+      const label = document.fullscreenElement === viewer ? "Exit fullscreen" : "Enter fullscreen";
+      fullscreen.setAttribute("aria-label", label);
+      fullscreen.title = label;
+      updateSize();
+    });
+  }
   tabs($("codec-tabs"), list, (c) => c.title, (c) => {
-    loadVideo($("codec-video"), c.video);
+    cancelFrame();
+    selected = c;
+    lastFrame = -1;
+    loadVideo(video, c.video);
+    video.removeAttribute("poster");
+    updateLabels(0);
     $("codec-caption").textContent = `${c.title}: ${c.note}`;
     drawChart(c);
   });
