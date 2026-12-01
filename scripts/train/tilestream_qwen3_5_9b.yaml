@@ -1,0 +1,203 @@
+config_yaml: null
+trainer_type: tilestream_fsdp2_trainer
+extra_kwargs: {}
+dataset_config:
+  dataset_type: tilestream_iterable
+  dataset_format: yaml
+  dataset_path: null
+  processor_config:
+    processor_name: pretrained_models/tilestream-qwen3.5-9b-init
+    processor_type: tilestream
+    extra_kwargs:
+      default_text_hz: auto
+      rt_pad_label_mask_ratio: 0.0
+      codec_patch_size: 16
+      codec_block_size: 2
+  datasets:
+    - path: data/parquet/joyai_livecc.parquet
+      data_folder: data/media/Livecc_sft
+      data_type: parquet
+    - path: data/parquet/joyai_llava.parquet
+      data_folder: data/media/LLaVA-Video-178K
+      data_type: parquet
+    - path: data/parquet/joyai_timelens.parquet
+      data_folder: data/media/TimeLens-100K
+      data_type: parquet
+    - path: data/parquet/joyai_egoit.parquet
+      data_folder: data/media/EgoIT-99K
+      data_type: parquet
+    - path: data/parquet/joyai_llava_supplement.parquet
+      data_folder: data/media/LLaVA-Video-178K
+      data_type: parquet
+    - path: data/parquet/joyai_tgif_supplement.parquet
+      data_folder: data/media/TGIF
+      data_type: parquet
+    - path: data/parquet/joyai_videochat2_supplement.parquet
+      data_folder: data/media/VideoChat2
+      data_type: parquet
+    - path: data/parquet/onevision2_180s_352804qa.parquet
+      data_folder: data/media/LLaVA-OneVision-2-Data-Part2
+      data_type: parquet
+    - path: data/parquet/onevision2_180s_147196qa.parquet
+      data_folder: data/media/LLaVA-OneVision-2-Data-Part2
+      data_type: parquet
+    - path: data/parquet/finevideo_stream_148209qa.parquet
+      data_folder: data/media/finevideo
+      data_type: parquet
+    - path: data/parquet/finevideo_hld_pairs.parquet
+      data_folder: data/media/finevideo
+      data_type: parquet
+    - path: data/parquet/finevideo_stream_asr_30s_aligned_42955.parquet
+      data_folder: data/media/finevideo
+      data_type: parquet
+    - path: data/parquet/llava_video_stream_asr_30s_aligned_57045.parquet
+      data_folder: data/media/LLaVA-Video-178K
+      data_type: parquet
+    - path: data/parquet/streamo_qa_llava.parquet
+      data_folder: data/media/LLaVA-Video-178K
+      data_type: parquet
+    - path: data/parquet/streamo_qa_activitynet.parquet
+      data_folder: data/media/ActivityNet
+      data_type: parquet
+    # Original videos are not currently available on public Hugging Face.
+    - path: data/parquet/streamo_qa_koala.parquet
+      data_folder: data/media/koala-36m
+      data_type: parquet
+    - path: data/parquet/streamo_qa_qvhighlight.parquet
+      data_folder: data/media/QVHighlight
+      data_type: parquet
+    - path: data/parquet/streamo_qa_youcookv2.parquet
+      data_folder: data/media/YouCookv2
+      data_type: parquet
+    - path: data/parquet/streamo_qa_ego_timeqa.parquet
+      data_folder: data/media/qaego4d
+      data_type: parquet
+    # Training videos are not currently available on public Hugging Face.
+    - path: data/parquet/jump_score_2580.parquet
+      data_folder: data/media/JumpScore_train
+      data_type: parquet
+  shuffle: true
+  eval_dataset_path: null
+  object_storage: none
+  bucket_name: null
+  packing: true
+  packing_strategy: balanced
+  packing_length: 110000
+  filter_overlong: true
+  filter_overlong_workers: 1
+  max_length: null
+  extra_kwargs:
+    codec_backend: on_the_fly
+    codec:
+      mode: merge
+      merge:
+        adaptive_gop: true
+        adaptive_gop_gamma: 0.0
+        adaptive_gop_percentile: 75.0
+        encoder_preset: fast
+        encoder_threads: 4
+        encoder_frame_threads: 4
+        encoder_wpp: true
+        max_gop_frames: 64
+        min_gop_frames: 8
+        decode_chunk_frames: 256
+        encoder_merge_prefetch: 1
+        max_region_size: 256
+      frame_sampling_mode: fps
+      sample_fps: 30
+      fps_strategy: max_frames
+      max_frames: 256
+      sample_fps_by_duration:
+        - max_duration_sec: 120
+          sample_fps: 30
+        - max_duration_sec: 540
+          sample_fps: 8
+        - max_duration_sec: 1800
+          sample_fps: 2
+        - sample_fps: 1
+      grouping_mode: fixed
+      group_size: 32
+      images_per_group: 2
+      score_source: bitcost_mv
+      retain_ratio: 0.3
+      motion_weight: 0.5
+      motion_compensate: median
+      patch_size: 16
+      block_size: 2
+      max_pixels: 360448
+      avoid_keyframes: false
+      thread_count: 1
+      decode_backend: cv_reader_pixels
+    packing_kwargs:
+      num_buckets: 10
+trainer_args:
+  output_dir: outputs/tilestream_qwen3_5_9b_merge_256frames
+  do_train: true
+  do_eval: false
+  do_predict: false
+  ddp_timeout: 7200
+  eval_strategy: 'no'
+  prediction_loss_only: false
+  per_device_train_batch_size: 1
+  per_device_eval_batch_size: 1
+  gradient_accumulation_steps: 1
+  learning_rate: 5.0e-05
+  weight_decay: 0.0
+  adam_beta1: 0.9
+  adam_beta2: 0.999
+  adam_epsilon: 1.0e-08
+  max_grad_norm: 1.0
+  num_train_epochs: 1
+  max_steps: 10000
+  lr_scheduler_type: cosine
+  lr_scheduler_kwargs:
+    min_lr_ratio: 0.1
+  warmup_ratio: 0.01
+  warmup_steps: 0
+  logging_strategy: steps
+  logging_steps: 1
+  save_strategy: 'no'
+  save_steps: 50
+  save_total_limit: 2
+  seed: 42
+  bf16: true
+  tf32: true
+  dataloader_drop_last: false
+  dataloader_num_workers: 2
+  dataloader_prefetch_factor: 4
+  dataloader_persistent_workers: true
+  run_name: tilestream_qwen3_5_9b_merge_256frames
+  remove_unused_columns: false
+  fsdp_config:
+    transformer_layer_cls_to_wrap:
+      - Qwen3_5DecoderLayer
+    reshard_after_forward: false
+    min_num_params: 0
+    xla: false
+    xla_fsdp_v2: false
+    xla_fsdp_grad_ckpt: false
+  optim: adamw_torch_fused
+  report_to: swanlab
+  gradient_checkpointing: true
+  freeze_modules: []
+  use_liger_kernel: true
+  use_rmpad: true
+  fsdp2: true
+  sp_ulysses_degree: 2
+  ep_degree: 1
+  reduce_dtype: bfloat16
+  output_dtype: bfloat16
+  reconstruction_l1_weight: 0.1
+  reconstruction_mse_weight: 0.01
+model_config:
+  extra_kwargs: {}
+  load_from_pretrained_path: pretrained_models/tilestream-qwen3.5-9b-init
+  load_from_config: null
+  attn_implementation: flash_attention_2
+  model_type: tilestream
+  torch_dtype: bfloat16
+  overwrite_config: null
+  monkey_patch_kwargs:
+    patch_type:
+      - liger
+      - rmpad

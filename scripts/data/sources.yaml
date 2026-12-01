@@ -1,0 +1,75 @@
+Livecc_sft:
+  - repo: chenjoya/Live-WhisperX-526K
+    revision: 3ad29e2d563f63919ee16af8e35359200b631c4c
+    patterns: [videos/*.tar]
+    layout: livecc
+LLaVA-Video-178K:
+  - repo: lmms-lab/LLaVA-Video-178K
+    patterns: ['*/*.tar.gz']
+    layout: llava
+TimeLens-100K:
+  - repo: TencentARC/TimeLens-100K
+    patterns: [video_shards/*/*.tar.gz]
+    layout: timelens
+EgoIT-99K:
+  - repo: lmms-lab/EgoIT-99K
+    layout: relative
+TGIF:
+  - repo: Hoar012/train_tgif
+    patterns: [tgif_part_*]
+    multipart: tar
+    layout: tgif
+VideoChat2:
+  - repo: shenxq/VideoChat2
+    patterns: [textvr.zip]
+    layout: textvr
+    prefixes: [joyai_videos/TextVR, joyai_videos]
+  - repo: shenxq/VideoChat2
+    patterns: [didemo.zip]
+    layout: didemo
+    prefixes: [joyai_videos/DiDeMo]
+  - repo: shenxq/VideoChat2
+    patterns: [moviechat.zip]
+    layout: basename
+    prefixes: [joyai_videos/MovieChat]
+  - repo: pengxiang/clevrer
+    patterns: [video_train.zip]
+    layout: basename
+    prefixes: [joyai_videos/CLEVRER]
+  - repo: ynhe/videochat2_data
+    patterns: [videochat2_conversation_videos.zip]
+    layout: basename
+    prefixes: [joyai_videos/VideoChat2]
+  - repo: ynhe/videochat2_data
+    patterns: [egoqa_split_videos.zip]
+    layout: egoqa
+    prefixes: [joyai_videos/egoqa]
+LLaVA-OneVision-2-Data-Part2:
+  - repo: mvp-lab/LLaVA-OneVision-2-Data-Part2
+    patterns: [tom/*.tar]
+    layout: relative
+finevideo:
+  - repo: HuggingFaceFV/finevideo
+    patterns: [data/train-*.parquet]
+    layout: finevideo
+ActivityNet:
+  - repo: YimuWang/ActivityNet
+    patterns: ['v1-*_train.tar.gz.*', 'v1-*_val.tar.gz.*', missing_files.zip]
+    layout: activitynet
+  - repo: YimuWang/ActivityNet
+    layout: activitynet
+koala-36m: []  # No public Hugging Face original-video data is currently available.
+QVHighlight:
+  - repo: Agatha7k/QVHighlights
+    patterns: [qvhilights_videos_part_*]
+    multipart: tar
+    layout: basename
+YouCookv2:
+  - repo: pengxiang/youcook2
+    patterns: [raw_videos.part*]
+    multipart: tar
+    layout: basename
+qaego4d:
+  - repo: Ryougetsu/qaego4d
+    layout: relative
+JumpScore_train: []  # No public Hugging Face training videos are currently available.

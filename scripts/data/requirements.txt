@@ -1,0 +1,5 @@
+huggingface_hub>=0.34,<2
+pyarrow>=16
+PyYAML>=6
+av>=16
+filelock>=3.10
