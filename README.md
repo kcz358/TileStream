@@ -154,20 +154,6 @@ The workspace must contain the dataset and initialization paths referenced by
 the YAML files. The launcher only starts training; environment and data setup
 remain external.
 
-For FP8 training on H20, install the `fp8` extra alongside the training
-environment (torchao 0.15.0 is paired with PyTorch 2.9.1):
-
-```bash
-pip install -e ".[fp8]"
-```
-
-`trainer_args.fp8_config` and `trainer_args.compile_config` are independent;
-set either to `null` to disable it. Their `include` and `exclude` lists match
-full module names with globs, with exclusions taking precedence. FP8 selects
-Linear modules; compile selects whole modules and rejects overlapping parent
-and child selections. FP8 all-gather requires the tensorwise recipe and does
-not change `reduce_dtype`.
-
 ## Evaluation
 
 Evaluation uses the main branch of
