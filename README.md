@@ -11,8 +11,10 @@
 </p>
 
 <p align="center">
-  Kaichen Zhang, Wei Liu, Wei Huang, Peixian Chen, Weibo Gu, Xing Sun, Xiaojuan Qi<br>
-  The University of Hong Kong &amp; Tencent Youtu Lab
+  Kaichen Zhang<sup>1</sup>, Wei Liu<sup>2,*</sup>, Wei Huang<sup>1</sup>,
+  Peixian Chen<sup>2</sup>, Weibo Gu<sup>2</sup>, Xing Sun<sup>2</sup>, Xiaojuan Qi<sup>1,&#9993;</sup><br>
+  <sup>1</sup>The University of Hong Kong &nbsp; <sup>2</sup>Tencent Youtu Lab<br>
+  <sup>*</sup>Project Lead &nbsp; <sup>&#9993;</sup>Corresponding Author
 </p>
 
 TileStream is a codec-guided omni model for offline video question answering
