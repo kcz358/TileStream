@@ -1,3 +1,0 @@
-task: lvbench
-class: !function tilestream.eval.tasks.videobench.sandbox.VideoBenchTask
-upstream: lvbench/lvbench.yaml

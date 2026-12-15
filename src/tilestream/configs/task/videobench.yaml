@@ -1,12 +1,7 @@
 # @package eval_config.task
 names:
   - videomme
-  - lvbench
   - videomme_v2
-  - timelens_activitynet
-  - timelens_charades
-  - timelens_qvhighlights
-  - JumpScore
 group: videobench
 limit: null
 offset: 0

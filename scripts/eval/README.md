@@ -134,17 +134,15 @@ baseline bypasses normal video caches because it uses different sampling bounds.
 
 ## Video benchmarks
 
-Use `task=videobench` to run VideoMME, LVBench, VideoMME-v2, TimeLens
-(ActivityNet, Charades, QVHighlights), and JumpScore. Each task loads its
+Use `task=videobench` to run VideoMME and VideoMME-v2. Each task loads its
 LMMs-Eval YAML directly and reuses its dataset, prompts, and scoring.
 
 ```bash
 NPROC=8 BATCH=1 scripts/eval/run_dp.sh "$TILESTREAM_MODEL" videobench
 ```
 
-Individual task groups are `videomme`, `lvbench`, `videomme_v2`, `timelens`,
-and `jumpscore`. Select a subset with
-`'eval_config.task.names=[videomme,lvbench]'`.
+Individual task groups are `videomme` and `videomme_v2`. Select a subset with
+`'eval_config.task.names=[videomme]'`.
 
 ## Omni benchmarks
 

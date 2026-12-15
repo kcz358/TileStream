@@ -1,9 +1,0 @@
-# @package eval_config.task
-names:
-  - timelens_activitynet
-  - timelens_charades
-  - timelens_qvhighlights
-group: timelens
-limit: null
-offset: 0
-batch_size: 1

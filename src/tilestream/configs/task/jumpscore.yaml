@@ -1,7 +1,0 @@
-# @package eval_config.task
-names:
-  - JumpScore
-group: jumpscore
-limit: null
-offset: 0
-batch_size: 1

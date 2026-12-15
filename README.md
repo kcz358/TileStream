@@ -310,8 +310,7 @@ python -m tilestream.eval \
 ```
 
 The six paper benchmarks use `ovobench`, `streamingbench`, `videomme`,
-`videomme_v2`, `dailyomni`, and `worldsense`. Other packaged groups include
-`streamarena`, `proactive_video_qa`, `omnimmi`, and `fpsbench`.
+`videomme_v2`, `dailyomni`, and `worldsense`.
 See [scripts/eval/README.md](scripts/eval/README.md) for cache preparation,
 data-parallel launchers, and baseline backends.
 

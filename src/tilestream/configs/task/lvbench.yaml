@@ -1,7 +1,0 @@
-# @package eval_config.task
-names:
-  - lvbench
-group: lvbench
-limit: null
-offset: 0
-batch_size: 1
