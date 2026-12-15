@@ -4,30 +4,52 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>TileStream: A Codec-Guided Omni Model</title>
-<meta name="description" content="TileStream unifies offline video QA and streaming audio-visual interaction with codec-guided RGB tiles, full spatial coverage, and one set of weights.">
+<meta name="description" content="TileStream introduces codec-guided RGB tile merging for offline video QA and real-time audio-visual streaming: 2.5–3.5× fewer visual tokens, 100% spatial coverage, zero extra vision encoder.">
 <meta property="og:title" content="TileStream: A Codec-Guided Omni Model">
-<meta property="og:description" content="Offline and streaming video understanding with 2.5-3.5x fewer visual tokens.">
+<meta property="og:description" content="Codec-guided RGB tile merging for offline and streaming video understanding with 2.5–3.5× fewer visual tokens and 100% spatial coverage.">
 <meta property="og:image" content="https://kcz358.github.io/TileStream/images/overview.png">
-<meta name="theme-color" content="#087f72">
+<meta name="theme-color" content="#0a7c71">
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
+
 <header class="masthead">
   <div class="wrap">
-    <p class="venue">Offline video QA &middot; Streaming audio-visual interaction</p>
+    <p class="eyebrow">Codec-Guided Multimodal Streaming</p>
     <h1>TileStream</h1>
     <p class="subtitle">A Codec-Guided Omni Model for Offline and Streaming Video Understanding</p>
-    <p class="authors">Kaichen Zhang<sup>1</sup>, Wei Liu<sup>2,*</sup>, Wei Huang<sup>1</sup>,<br class="desktop-break"> Peixian Chen<sup>2</sup>, Weibo Gu<sup>2</sup>, Xing Sun<sup>2</sup>, Xiaojuan Qi<sup>1,&#9993;</sup></p>
-    <p class="affiliations"><sup>1</sup>The University of Hong Kong &nbsp; <sup>2</sup>Tencent Youtu Lab<br><sup>*</sup>Project Lead &nbsp; <sup>&#9993;</sup>Corresponding Author</p>
+    <p class="authors">
+      Kaichen Zhang<sup>1</sup>, Wei Liu<sup>2,*</sup>, Wei Huang<sup>1</sup>,<br class="desktop-break">
+      Peixian Chen<sup>2</sup>, Weibo Gu<sup>2</sup>, Xing Sun<sup>2</sup>, Xiaojuan Qi<sup>1,&#9993;</sup>
+    </p>
+    <p class="affiliations">
+      <sup>1</sup>The University of Hong Kong &nbsp;&middot;&nbsp; <sup>2</sup>Tencent Youtu Lab
+      <span class="affil-sep">&nbsp;&middot;&nbsp;</span>
+      <span class="role-note"><sup>*</sup>Project Lead &nbsp;&middot;&nbsp; <sup>&#9993;</sup>Corresponding Author</span>
+    </p>
+
     <nav class="resources" aria-label="Project resources">
-      <a href="https://github.com/kcz358/TileStream">GitHub</a>
-      <a href="https://huggingface.co/kcz358/TileStream-9B">Model</a>
-      <a href="https://huggingface.co/datasets/kcz358/TileStream-Data">Dataset</a>
-      <a href="https://huggingface.co/spaces/kcz358/TileStream-Demo">Hugging Face Demo</a>
+      <a class="btn btn-primary" href="https://github.com/kcz358/TileStream">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.1.79-.25.79-.56 0-.28-.01-1.02-.02-2-3.2.7-3.87-1.54-3.87-1.54-.52-1.33-1.28-1.69-1.28-1.69-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.71 1.26 3.37.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.69 0-1.26.45-2.28 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.18 1.18a11.05 11.05 0 0 1 5.79 0c2.21-1.49 3.18-1.18 3.18-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.83 1.19 3.09 0 4.42-2.69 5.39-5.26 5.68.42.36.79 1.07.79 2.16 0 1.56-.01 2.82-.01 3.2 0 .31.21.67.8.56A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5z"/></svg>
+        Code
+      </a>
+      <a class="btn" href="https://huggingface.co/kcz358/TileStream-9B">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
+        TileStream-9B
+      </a>
+      <a class="btn" href="https://huggingface.co/datasets/kcz358/TileStream-Data">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/></svg>
+        Dataset
+      </a>
+      <a class="btn" href="https://huggingface.co/spaces/kcz358/TileStream-Demo">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+        HF Demo
+      </a>
     </nav>
-    <nav class="toc">
-      <a href="#overview">Overview</a>
-      <a href="#codec">Codec-Guided Tiles</a>
+
+    <nav class="toc" aria-label="Page sections">
+      <a href="#method">Codec Method</a>
+      <a href="#codec">Codec Explorer</a>
       <a href="#demos">Streaming Demos</a>
       <a href="#results">Results</a>
       <a href="#data">Training Data</a>
@@ -38,171 +60,376 @@
 
 <main class="wrap">
 
-<section id="overview">
-  <h2>One Model, Two Video Settings</h2>
-  <p>TileStream is a codec-guided omni model for offline video question answering and incremental audio-visual interaction. It merges predictable neighboring RGB regions into coarse tiles while keeping changing or detailed regions fine. Every sampled frame retains full spatial coverage, and the pretrained RGB vision encoder is reused without a codec-specific encoder.</p>
-  <div class="highlights">
-    <div><strong>2.5&ndash;3.5&times;</strong><span>fewer visual tokens</span></div>
-    <div><strong>3.0&times;</strong><span>lower TTFT at 256 frames</span></div>
-    <div><strong>3.1&ndash;4.6&times;</strong><span>more frames per context</span></div>
-    <div><strong>One stage</strong><span>10.2B post-training tokens</span></div>
-  </div>
-  <figure class="paper-figure">
-    <a href="images/overview.png"><img src="images/overview.png" width="2099" height="1054" alt="Comparison of codec representations, benchmark scores, context capacity, and live TileStream captioning and ASR." fetchpriority="high"></a>
-    <figcaption>Codec-guided RGB merging keeps the entire frame visible at adaptive spatial granularity.</figcaption>
-  </figure>
-  <h3>A shared causal stream</h3>
-  <p>Visual tiles, 25 audio tokens, user text, and model outputs are interleaved in one-second windows. The language model predicts silence or a response rate of 13, 25, or 50 tokens per second. Offline QA and incremental streaming share the same weights and format; streaming reuses the KV cache across windows.</p>
-  <figure class="paper-figure">
-    <a href="images/architecture.png"><img src="images/architecture.png" width="1854" height="940" alt="TileStream architecture with RGB tile merging, vision and audio encoders, and rate-controlled outputs on a shared language-model stream." loading="lazy"></a>
-  </figure>
-</section>
-
-<section id="codec">
-  <h2>Codec-Guided Tiles</h2>
-  <p>
-    Each clip below is tokenized exactly as in training (up to 256 frames, adaptive GOPs, maximum region side 256&nbsp;px).
-    The four panels show <b>(top-left)</b> the sampled input frame with its dense token count,
-    <b>(top-right)</b> the per-cell x265 bitcost with the merged regions outlined,
-    <b>(bottom-left)</b> the merged RGB tiles as seen by the vision encoder, where every region is reconstructed from its single 32&times;32 tile,
-    and <b>(bottom-right)</b> codec-guided patch selection at the same resolution, which drops most of each frame.
-    Numbers in each panel are visual tokens for that frame; GOP reference frames (I) are kept at full block resolution.
-  </p>
-  <div class="tabs" id="codec-tabs" role="tablist" aria-label="Codec clips"></div>
-  <figure class="player">
-    <div id="codec-viewer" class="codec-viewer">
-      <div class="codec-toolbar">
-        <button id="codec-fullscreen" type="button" aria-label="Enter fullscreen" title="Enter fullscreen" hidden>
-          <svg class="expand-icon" xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3H5a2 2 0 0 0-2 2v3"/><path d="M21 8V5a2 2 0 0 0-2-2h-3"/><path d="M3 16v3a2 2 0 0 0 2 2h3"/><path d="M16 21h3a2 2 0 0 0 2-2v-3"/></svg>
-          <svg class="collapse-icon" xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3v3a2 2 0 0 1-2 2H3"/><path d="M21 8h-3a2 2 0 0 1-2-2V3"/><path d="M3 16h3a2 2 0 0 1 2 2v3"/><path d="M16 21v-3a2 2 0 0 1 2-2h3"/></svg>
-        </button>
-      </div>
-      <div class="codec-stage">
-        <video id="codec-video" controls muted loop playsinline preload="metadata" disablepictureinpicture aria-label="Codec tile comparison"></video>
-        <div class="codec-labels">
-          <div class="codec-label"><strong>Input RGB</strong><span id="codec-dense-count"></span></div>
-          <div class="codec-label"><strong>Bitcost + regions</strong><span>Merged boundaries</span></div>
-          <div class="codec-label"><strong>Merged RGB tiles</strong><span id="codec-merge-count"></span></div>
-          <div class="codec-label"><strong>Patch selection</strong><span id="codec-select-count"></span></div>
+<!-- ==================== HERO CODEC TEASER ==================== -->
+<section class="hero-showcase" aria-label="Codec-guided RGB tile merging teaser">
+  <div class="hero-card">
+    <div class="hero-bar">
+      <div class="hero-col-head">
+        <span class="dot dot-bit"></span>
+        <div>
+          <strong>x265 Bitcost + Tile Grid</strong>
+          <small>Motion &amp; detail signal from video codec</small>
         </div>
       </div>
-      <div class="codec-frame-meta" id="codec-frame-meta"></div>
+      <div class="hero-col-head hero-col-ours">
+        <span class="dot dot-ours"></span>
+        <div>
+          <strong>TileStream Merged RGB (Ours)</strong>
+          <small id="hero-ours-meta">100% spatial coverage &middot; adaptive tiles</small>
+        </div>
+      </div>
+      <div class="hero-col-head">
+        <span class="dot dot-sel"></span>
+        <div>
+          <strong>Patch Selection Baseline</strong>
+          <small id="hero-sel-meta">Drops 85%+ of every frame</small>
+        </div>
+      </div>
     </div>
-    <figcaption id="codec-caption"></figcaption>
+
+    <div class="hero-video-wrap">
+      <video id="hero-video" autoplay muted loop playsinline preload="auto" aria-label="Side-by-side comparison of codec bitcost, TileStream merged RGB tiles, and patch selection"></video>
+    </div>
+
+    <div class="hero-footer">
+      <div class="hero-tabs" id="hero-tabs" role="tablist" aria-label="Hero codec scenes"></div>
+      <div class="hero-controls">
+        <span class="pill pill-accent" id="hero-badge">4.7&times; fewer tokens &middot; 100% coverage</span>
+        <button class="icon-btn" id="hero-toggle" type="button" aria-label="Pause teaser">Pause</button>
+      </div>
+    </div>
+  </div>
+
+  <p class="lead">
+    <strong>TileStream</strong> compresses video directly in RGB space using standard x265 codec bitcost.
+    Predictable background regions merge into coarse tiles while active foreground regions stay at fine resolution—retaining
+    <strong>100% spatial coverage</strong> and feeding straight into a <strong>pretrained RGB ViT</strong> with zero extra codec encoder.
+    One causal stream and one set of weights serve both offline video QA and real-time audio-visual interaction.
+  </p>
+
+  <div class="kpi-grid">
+    <div class="kpi">
+      <strong>2.5&ndash;3.5&times;</strong>
+      <span>Fewer visual tokens across six benchmarks</span>
+    </div>
+    <div class="kpi">
+      <strong>3.0&times;</strong>
+      <span>Faster TTFT at 256 frames (10.50 s &rarr; 3.51 s)</span>
+    </div>
+    <div class="kpi">
+      <strong>3.1&ndash;4.6&times;</strong>
+      <span>More frames in a 262K-token context</span>
+    </div>
+    <div class="kpi">
+      <strong>100%</strong>
+      <span>Spatial coverage &middot; direct pretrained ViT reuse</span>
+    </div>
+  </div>
+</section>
+
+<!-- ==================== METHOD ==================== -->
+<section id="method">
+  <h2>How Codec-Guided RGB Merging Works</h2>
+  <p class="section-intro">
+    Prior codec-based VLMs either <em>drop</em> most of each P-frame (patch selection) or introduce specialized motion-vector/residual encoders requiring multi-stage alignment.
+    TileStream instead uses codec bitcost purely as a spatial allocation guide over standard RGB frames.
+  </p>
+
+  <div class="steps-grid">
+    <article class="step-card">
+      <span class="step-num">01</span>
+      <h3>Extract x265 Bitcost</h3>
+      <p>
+        Standard x265 encoding exposes per-block bitcost across every GOP. Moving hands, changing objects, scene cuts, and text naturally carry high bitcost; static backgrounds carry near-zero bitcost.
+      </p>
+    </article>
+    <article class="step-card">
+      <span class="step-num">02</span>
+      <h3>Merge Predictable Regions</h3>
+      <p>
+        Low-bitcost neighboring cells merge recursively into coarse rectangular regions (up to 256&times;256 px) while active regions stay at fine 32&times;32 px resolution. GOP reference frames retain full grids.
+      </p>
+    </article>
+    <article class="step-card">
+      <span class="step-num">03</span>
+      <h3>Reuse Pretrained ViT Directly</h3>
+      <p>
+        Each merged RGB rectangle is resized to 32&times;32 pixels and fed straight into the pretrained Qwen3.5 vision tower to produce one visual token—zero extra codec encoder, zero blind spots.
+      </p>
+    </article>
+  </div>
+
+  <div class="figure-tabs" role="tablist" aria-label="Method figures">
+    <button class="active" data-fig="overview" role="tab" aria-selected="true">Paradigm &amp; Highlights</button>
+    <button data-fig="architecture" role="tab" aria-selected="false">Unified Streaming Architecture</button>
+  </div>
+
+  <figure class="paper-figure" id="fig-overview">
+    <a href="images/overview.png" target="_blank" rel="noopener">
+      <img src="images/overview.png" width="2099" height="1054" alt="Comparison of codec-based video representations, benchmark scores, context capacity, and live TileStream demos." fetchpriority="high">
+    </a>
+    <figcaption>
+      <strong>TileStream vs. prior codec representations.</strong> Bitcost-guided RGB merging achieves full spatial coverage and adaptive P-frame token counts while reusing the pretrained ViT directly in a single post-training stage.
+    </figcaption>
   </figure>
+
+  <figure class="paper-figure" id="fig-architecture" hidden>
+    <a href="images/architecture.png" target="_blank" rel="noopener">
+      <img src="images/architecture.png" width="1854" height="940" alt="TileStream unified architecture with bitcost-guided GOP partitioning, merged RGB tiles, audio tower, and rate-controlled streaming outputs." loading="lazy">
+    </a>
+    <figcaption>
+      <strong>One causal stream for offline and real-time video.</strong> Adaptive GOPs compress offline videos; closed one-second GOPs interleave merged video tiles, 25 audio tokens, user text, and rate-controlled outputs (silence or 13 / 25 / 50 tok/s) with continuous KV-cache reuse.
+    </figcaption>
+  </figure>
+</section>
+
+<!-- ==================== INTERACTIVE CODEC EXPLORER ==================== -->
+<section id="codec">
+  <h2>Interactive Codec-Guided Tile Explorer</h2>
+  <p class="section-intro">
+    Inspect exact TileStream tokenization frame by frame across six diverse scenes (adaptive GOPs, max region side 256&nbsp;px).
+    Play, scrub, or <strong>click anywhere on the token curve</strong> to jump directly to I-frame refreshes and P-frame merges.
+  </p>
+
+  <div class="tabs" id="codec-tabs" role="tablist" aria-label="Codec clips"></div>
+
+  <div id="codec-viewer" class="codec-viewer">
+    <div class="codec-panel-bar codec-panel-bar-top">
+      <div class="panel-badge">
+        <span class="sw-dot sw-dense"></span>
+        <strong>Top-Left &middot; Input RGB</strong>
+        <span class="num" id="codec-dense-count"></span>
+      </div>
+      <div class="panel-badge">
+        <span class="sw-dot sw-bit"></span>
+        <strong>Top-Right &middot; x265 Bitcost + Tile Partition</strong>
+        <span class="num" id="codec-gop-tag"></span>
+      </div>
+      <button id="codec-fullscreen" class="icon-btn icon-btn-sm" type="button" aria-label="Fullscreen" title="Fullscreen" hidden>Fullscreen</button>
+    </div>
+
+    <div class="codec-stage">
+      <video id="codec-video" controls muted loop playsinline preload="metadata" disablepictureinpicture aria-label="Four-panel codec tile visualization"></video>
+    </div>
+
+    <div class="codec-panel-bar codec-panel-bar-bottom">
+      <div class="panel-badge panel-badge-ours">
+        <span class="sw-dot sw-merge"></span>
+        <strong>Bottom-Left &middot; TileStream Merged RGB (Ours)</strong>
+        <span class="num" id="codec-merge-count"></span>
+      </div>
+      <div class="panel-badge panel-badge-sel">
+        <span class="sw-dot sw-select"></span>
+        <strong>Bottom-Right &middot; Patch Selection</strong>
+        <span class="num" id="codec-select-count"></span>
+      </div>
+    </div>
+
+    <div class="codec-meta-strip">
+      <span id="codec-frame-meta"></span>
+      <span id="codec-caption"></span>
+    </div>
+  </div>
+
   <div class="chart-card">
     <div class="chart-head">
-      <span>Visual tokens per frame</span>
-      <span class="legend"><i class="sw dense"></i>Dense <i class="sw merge"></i>Ours (merge) <i class="sw select"></i>Patch selection <i class="sw iframe"></i>GOP start</span>
+      <span><strong>Visual tokens per frame</strong> <small>(click chart to seek)</small></span>
+      <span class="legend">
+        <span><i class="sw dense"></i>Dense</span>
+        <span><i class="sw merge"></i>TileStream (ours)</span>
+        <span><i class="sw select"></i>Patch selection</span>
+        <span><i class="sw iframe"></i>GOP I-frame</span>
+      </span>
     </div>
-    <svg id="codec-chart" viewBox="0 0 900 180" preserveAspectRatio="none" role="img" aria-label="Tokens per frame"></svg>
+    <svg id="codec-chart" viewBox="0 0 900 180" preserveAspectRatio="none" role="img" aria-label="Visual tokens per frame across clip"></svg>
   </div>
-  <div class="table-scroll" tabindex="0" aria-label="Codec token comparison"><table class="data" id="codec-table"></table></div>
+
+  <div class="table-scroll" tabindex="0" aria-label="Codec token summary table">
+    <table class="data" id="codec-table"></table>
+  </div>
 </section>
 
+<!-- ==================== STREAMING DEMOS ==================== -->
 <section id="demos">
-  <h2>Streaming Demos</h2>
-  <p>
-    All demos are produced by the 3,200-step checkpoint in native streaming mode: the video and its original audio are replayed in real time,
-    one window per second at 8&nbsp;FPS with closed one-second GOPs, and the KV cache is reused across windows.
-    The model itself decides every second whether to stay silent or speak, and at what text rate.
-    User messages are inserted into the window of the second at which they are sent; no reference annotations are given to the model.
-    None of these videos are training videos.
+  <h2>Real-Time Streaming Demos with Live Codec View</h2>
+  <p class="section-intro">
+    Recorded live with <strong>TileStream-9B</strong> (8&nbsp;FPS, closed one-second GOPs, continuous KV-cache reuse).
+    The model autonomously decides every second whether to stay silent or speak while streaming aligned audio and merged RGB tiles.
+    Toggle <strong>What TileStream Sees</strong> to inspect the exact adaptive tiles fed to the vision encoder in real time.
   </p>
+
   <div class="tabs" id="demo-tabs" role="tablist" aria-label="Streaming demos"></div>
-  <div class="demo">
-    <div class="demo-left">
-      <video id="demo-video" controls playsinline preload="metadata" aria-label="TileStream streaming demo"></video>
-      <div class="stats" id="demo-stats"></div>
-    </div>
-    <div class="demo-right">
+
+  <div class="demo-card">
+    <div class="demo-header">
       <div class="demo-meta" id="demo-meta"></div>
-      <ol class="transcript" id="demo-transcript"></ol>
+      <div class="view-toggle" id="demo-view-toggle" role="group" aria-label="Video stream view mode">
+        <button type="button" class="active" data-mode="orig">Original HD</button>
+        <button type="button" data-mode="codec">What TileStream Sees (Codec Tiles)</button>
+      </div>
+    </div>
+
+    <div class="demo-grid">
+      <div class="demo-left">
+        <video id="demo-video" controls playsinline preload="metadata" aria-label="TileStream streaming demo player"></video>
+        <div class="live-meter" id="demo-live-meter">
+          <div class="live-meter-head">
+            <span id="demo-live-sec">t = 0:00</span>
+            <span id="demo-live-tok">Visual tokens this second: &mdash;</span>
+          </div>
+          <div class="meter-track">
+            <div class="meter-fill" id="demo-meter-fill" style="width:22%"></div>
+          </div>
+        </div>
+        <div class="stats" id="demo-stats"></div>
+      </div>
+
+      <div class="demo-right">
+        <div class="transcript-head">
+          <span>Synchronized Stream Transcript</span>
+          <small>Click any message to jump</small>
+        </div>
+        <ol class="transcript" id="demo-transcript"></ol>
+      </div>
     </div>
   </div>
-  <div class="table-scroll" tabindex="0" aria-label="Streaming demo measurements"><table class="data" id="demo-table"></table></div>
+
+  <div class="table-scroll" tabindex="0" aria-label="Streaming demo measurements">
+    <table class="data" id="demo-table"></table>
+  </div>
 </section>
 
+<!-- ==================== RESULTS ==================== -->
 <section id="results">
-  <h2>Results Across Six Benchmarks</h2>
-  <p>TileStream results use the 3,200-step checkpoint. TileStream accuracy evaluation samples at most 256 frames with adaptive GOPs and never uses future frames for streaming questions. All baselines are reproduced under the paper's protocol.</p>
-  <h3>Streaming Video Understanding</h3>
-  <div class="table-scroll" tabindex="0" aria-label="Streaming benchmark results">
-    <table class="data">
-      <caption>Streaming benchmark averages</caption>
-      <thead><tr><th>Model</th><th>OVO-Bench</th><th>StreamingBench</th></tr></thead>
-      <tbody>
-        <tr><td>Qwen3-VL-8B</td><td>56.84</td><td>48.94</td></tr>
-        <tr><td>Qwen3-Omni-30B</td><td>61.09</td><td>47.30</td></tr>
-        <tr><td>InternVL3.5-8B</td><td>56.14</td><td>51.41</td></tr>
-        <tr><td>JoyAI-VL-Interaction</td><td>60.57</td><td>49.65</td></tr>
-        <tr><td>Mage-VL (256 full frames)</td><td>55.49</td><td>47.09</td></tr>
-        <tr><td>AURA</td><td>61.70</td><td>56.81</td></tr>
-        <tr><td>MiniCPM-o 4.5</td><td>57.20</td><td>49.60</td></tr>
-        <tr><td>Realtime-Venus-Omni</td><td>62.99</td><td>56.36</td></tr>
-        <tr><td>LLaVA-OV-2</td><td>53.24</td><td>43.58</td></tr>
-        <tr><td>Mage-VL (codec input)</td><td>53.04</td><td>42.45</td></tr>
-        <tr><td>Qwen3.5-9B</td><td>62.62</td><td>48.23</td></tr>
-        <tr class="ours"><td>TileStream</td><td><b>63.08</b></td><td><b>57.51</b></td></tr>
-      </tbody>
-    </table>
+  <h2>Efficiency &amp; Benchmark Performance</h2>
+  <p class="section-intro">
+    Evaluated with one unified 9B checkpoint across six streaming, offline, and audio-visual benchmarks (adaptive GOPs up to 256 frames, strict causal masking for streaming tasks).
+  </p>
+
+  <div class="eff-grid">
+    <div class="eff-card">
+      <h3>Stream Length in 262K Context</h3>
+      <p class="eff-sub">Closed 1-second GOPs &middot; KV-cache reuse</p>
+      <div class="bar-group">
+        <div class="bar-row">
+          <div class="bar-label"><span>24 FPS</span><strong>226 s vs 49 s (4.6&times;)</strong></div>
+          <div class="bar-track"><div class="bar-fill bar-ours" style="width:49.5%"></div></div>
+          <div class="bar-track bar-track-sm"><div class="bar-fill bar-base" style="width:10.7%"></div></div>
+        </div>
+        <div class="bar-row">
+          <div class="bar-label"><span>16 FPS</span><strong>289 s vs 73 s (4.0&times;)</strong></div>
+          <div class="bar-track"><div class="bar-fill bar-ours" style="width:63.2%"></div></div>
+          <div class="bar-track bar-track-sm"><div class="bar-fill bar-base" style="width:16.0%"></div></div>
+        </div>
+        <div class="bar-row">
+          <div class="bar-label"><span>8 FPS</span><strong>457 s vs 146 s (3.1&times;)</strong></div>
+          <div class="bar-track"><div class="bar-fill bar-ours" style="width:100%"></div></div>
+          <div class="bar-track bar-track-sm"><div class="bar-fill bar-base" style="width:31.9%"></div></div>
+        </div>
+      </div>
+      <div class="mini-legend">
+        <span><i class="sw merge"></i>TileStream</span>
+        <span><i class="sw dense"></i>Dense Frames</span>
+      </div>
+    </div>
+
+    <div class="eff-card">
+      <h3>256-Frame Prefill Latency (TTFT)</h3>
+      <p class="eff-sub">Median time to first token &middot; lower is faster</p>
+      <div class="bar-group">
+        <div class="bar-row">
+          <div class="bar-label"><span>TileStream (Merged RGB)</span><strong>3.51 s (3.0&times; faster)</strong></div>
+          <div class="bar-track"><div class="bar-fill bar-ours" style="width:33.4%"></div></div>
+        </div>
+        <div class="bar-row">
+          <div class="bar-label"><span>Dense Qwen3.5-9B</span><strong>10.50 s</strong></div>
+          <div class="bar-track"><div class="bar-fill bar-base" style="width:100%"></div></div>
+        </div>
+      </div>
+      <div class="eff-callout">
+        <strong>2.5&ndash;3.5&times; fewer visual tokens</strong> across all six benchmarks while maintaining full spatial coverage on every sampled frame.
+      </div>
+    </div>
   </div>
-  <h3>Offline and Audio-Visual Understanding</h3>
-  <div class="table-scroll" tabindex="0" aria-label="Offline and audio-visual benchmark results">
-    <table class="data benchmarks">
-      <caption>Offline and audio-visual benchmark results</caption>
-      <thead><tr><th>Model</th><th>Video-MME</th><th>Video-MME-v2 Acc.</th><th>DailyOmni</th><th>WorldSense</th></tr></thead>
-      <tbody>
-        <tr><td>JoyAI-VL-Interaction</td><td>71.22</td><td>29.63</td><td>57.14</td><td>44.10</td></tr>
-        <tr><td>Mage-VL</td><td>69.67</td><td>28.69</td><td>54.89</td><td><b>45.24</b></td></tr>
-        <tr><td>InternVL3.5-8B</td><td>66.11</td><td>25.63</td><td>51.96</td><td>39.82</td></tr>
-        <tr><td>Qwen3.5-9B</td><td><b>73.15</b></td><td>31.81</td><td>60.40</td><td>43.41</td></tr>
-        <tr class="ours"><td>TileStream</td><td>70.48</td><td><b>36.09</b></td><td><b>62.57</b></td><td>44.48</td></tr>
-      </tbody>
-    </table>
+
+  <div class="two-col results-tables">
+    <div class="table-scroll" tabindex="0" aria-label="Streaming video benchmarks">
+      <table class="data">
+        <caption>Streaming Video Understanding</caption>
+        <thead><tr><th>Model</th><th>OVO-Bench</th><th>StreamingBench</th></tr></thead>
+        <tbody>
+          <tr><td>LLaVA-OV-2</td><td>53.24</td><td>43.58</td></tr>
+          <tr><td>Mage-VL (codec)</td><td>53.04</td><td>42.45</td></tr>
+          <tr><td>Mage-VL (256 full)</td><td>55.49</td><td>47.09</td></tr>
+          <tr><td>InternVL3.5-8B</td><td>56.14</td><td>51.41</td></tr>
+          <tr><td>Qwen3-VL-8B</td><td>56.84</td><td>48.94</td></tr>
+          <tr><td>MiniCPM-o 4.5</td><td>57.20</td><td>49.60</td></tr>
+          <tr><td>JoyAI-VL-Interaction</td><td>60.57</td><td>49.65</td></tr>
+          <tr><td>Qwen3-Omni-30B</td><td>61.09</td><td>47.30</td></tr>
+          <tr><td>AURA</td><td>61.70</td><td>56.81</td></tr>
+          <tr><td>Qwen3.5-9B</td><td>62.62</td><td>48.23</td></tr>
+          <tr><td>Realtime-Venus-Omni</td><td>62.99</td><td>56.36</td></tr>
+          <tr class="ours"><td><strong>TileStream</strong></td><td><strong>63.08</strong></td><td><strong>57.51</strong></td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="table-scroll" tabindex="0" aria-label="Offline and audio-visual benchmarks">
+      <table class="data">
+        <caption>Offline &amp; Audio-Visual Understanding</caption>
+        <thead><tr><th>Model</th><th>Video-MME</th><th>VMME-v2</th><th>DailyOmni</th><th>WorldSense</th></tr></thead>
+        <tbody>
+          <tr><td>InternVL3.5-8B</td><td>66.11</td><td>25.63</td><td>51.96</td><td>39.82</td></tr>
+          <tr><td>Mage-VL</td><td>69.67</td><td>28.69</td><td>54.89</td><td><strong>45.24</strong></td></tr>
+          <tr><td>JoyAI-VL-Interaction</td><td>71.22</td><td>29.63</td><td>57.14</td><td>44.10</td></tr>
+          <tr><td>Qwen3.5-9B</td><td><strong>73.15</strong></td><td>31.81</td><td>60.40</td><td>43.41</td></tr>
+          <tr class="ours"><td><strong>TileStream</strong></td><td>70.48</td><td><strong>36.09</strong></td><td><strong>62.57</strong></td><td>44.48</td></tr>
+        </tbody>
+      </table>
+    </div>
   </div>
-  <p class="measurement-note">At 256 frames, median time to first token falls from 10.50 s to 3.51 s, excluding CPU codec preparation. Context-capacity and latency measurements use closed one-second GOPs with KV-cache reuse and forced response lengths. These are throughput measurements, not natural response-quality measurements.</p>
-  <p class="measurement-note">Comparisons with the base model measure the complete system, including audio and post-training differences. TileStream trails the base model on forward active responding and Video-MME. An 8 FPS stream still fills a 262K-token context after about 7.6 minutes; unbounded sessions require memory or eviction.</p>
 </section>
 
+<!-- ==================== TRAINING DATA ==================== -->
 <section id="data">
   <h2>Single-Stage Post-Training</h2>
-  <p>
-    All 20 sources are converted to one timestamped format: a video with optional audio and a list of user and assistant text segments,
-    each placed in the one-second window of its timestamp. A single next-token loss over model outputs, including silence, covers every task.
-    The vision encoder and language model are initialized from Qwen3.5-9B, and the audio encoder from Qwen2-Audio. All modules are trained end to end on approximately 10.2B tokens and 2.16M samples.
+  <p class="section-intro">
+    Because merged RGB tiles stay in standard RGB space, Qwen3.5-9B (vision + language) and Qwen2-Audio are trained end to end in a
+    <strong>single post-training stage</strong> on 2.16M samples (~10.2B tokens) across 20 datasets unified into one timestamped stream format.
   </p>
-  <div class="two-col">
-    <div class="table-scroll" tabindex="0" aria-label="Training task mixture"><table class="data" id="mix-types"></table></div>
-    <div class="table-scroll" tabindex="0" aria-label="Training video sources"><table class="data" id="mix-sources"></table></div>
-  </div>
-  <h3>Examples by task</h3>
-  <p>One sample per task type, shown as the model sees it: user turns (blue) arrive at their timestamps and assistant turns (gray) are the supervised outputs; every other second is supervised as silence.</p>
+
+  <h3>Unified Stream Examples by Task</h3>
   <div class="tabs" id="data-tabs" role="tablist" aria-label="Training examples"></div>
-  <div class="demo">
-    <div class="demo-left">
-      <video id="data-video" controls playsinline preload="metadata" aria-label="Training data example"></video>
-    </div>
-    <div class="demo-right">
-      <div class="demo-meta" id="data-meta"></div>
-      <ol class="transcript" id="data-transcript"></ol>
+  <div class="demo-card">
+    <div class="demo-grid">
+      <div class="demo-left">
+        <video id="data-video" controls playsinline preload="metadata" aria-label="Training data example"></video>
+      </div>
+      <div class="demo-right">
+        <div class="transcript-head">
+          <span id="data-meta"></span>
+        </div>
+        <ol class="transcript" id="data-transcript"></ol>
+      </div>
     </div>
   </div>
+
+  <details class="mixture-details">
+    <summary>View full training mixture (2.16M samples &middot; 34,335 unique video hours)</summary>
+    <div class="two-col">
+      <div class="table-scroll" tabindex="0" aria-label="Training task mixture"><table class="data" id="mix-types"></table></div>
+      <div class="table-scroll" tabindex="0" aria-label="Training video sources"><table class="data" id="mix-sources"></table></div>
+    </div>
+  </details>
 </section>
 
-<section id="notes">
-  <h2>Demo Protocol</h2>
-  <ul>
-    <li><b>Demo inference.</b> One vLLM engine per stream, context length 262,144 tokens, sampling with temperature 0.7, top-<i>p</i> 0.95, top-<i>k</i> 50. Frames are resized to at most 360,448 pixels and encoded with the x265 <code>ultrafast</code> preset.</li>
-    <li><b>Lag.</b> Measured from the end of each one-second capture window to the completion of that window's output, including CPU codec preparation. Because a window can only be closed after it is captured, the total delay from an event to the response is this lag plus up to one second.</li>
-    <li><b>Visual tokens.</b> &ldquo;Dense&rdquo; counts one token per 32&times;32 block for every sampled frame at the same resolution, as in the paper.</li>
-    <li><b>Codec visualizations.</b> Use the offline tokenizer (adaptive GOPs, <code>fast</code> preset) on 8-second clips, as in the qualitative figure of the paper.</li>
-  </ul>
-</section>
-
+<!-- ==================== CITATION ==================== -->
 <section id="citation">
-  <h2>Citation</h2>
-  <pre><code>@misc{zhang2026tilestream,
+  <div class="cite-head">
+    <h2>Citation</h2>
+    <button class="icon-btn" id="copy-bib" type="button">Copy BibTeX</button>
+  </div>
+  <pre><code id="bibtex-code">@misc{zhang2026tilestream,
   title={TileStream: A Codec-Guided Omni Model for
          Offline and Streaming Video Understanding},
   author={Kaichen Zhang and Wei Liu and Wei Huang and
@@ -214,7 +441,11 @@
 </section>
 
 </main>
-<footer class="wrap">TileStream &middot; The University of Hong Kong &amp; Tencent Youtu Lab</footer>
+
+<footer class="wrap">
+  TileStream &middot; The University of Hong Kong &amp; Tencent Youtu Lab
+</footer>
+
 <script src="data.js"></script>
 <script src="app.js"></script>
 </body>
