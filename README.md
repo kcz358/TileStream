@@ -95,11 +95,13 @@ For a 256-frame prefix, median time to first token falls from **10.50 s to
 ## Setup
 
 Use Linux with CUDA, Python 3.12, `uv`, FFmpeg, and separate training and
-evaluation environments. Clone with submodules to pull `codec-video-prep`
-(`third_party/codec-video-prep`) and the TileStream `vllm` fork
-(`third_party/vllm`). Both environments require the `codec-video-prep`
-native wheel (buildable from `third_party/codec-video-prep` or reused from
-`docker/wheels/`). Set `CODEC_WHEEL` to its local path.
+evaluation environments. Clone with submodules to pull
+[codec-video-prep](https://github.com/kcz358/codec-video-prep)
+(`third_party/codec-video-prep`) and the TileStream
+[vllm](https://github.com/kcz358/vllm) fork (`third_party/vllm`). Precompiled
+`codec_video_prep` and `vllm` wheels are available in the
+[tilestream-v0.1.0 Release](https://github.com/kcz358/TileStream/releases/tag/tilestream-v0.1.0).
+Set `CODEC_WHEEL` to your local `codec_video_prep` wheel path.
 
 ```bash
 git clone --recursive https://github.com/kcz358/TileStream.git
