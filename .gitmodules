@@ -1,0 +1,8 @@
+[submodule "third_party/codec-video-prep"]
+	path = third_party/codec-video-prep
+	url = https://github.com/kcz358/codec-video-prep.git
+	branch = main
+[submodule "third_party/vllm"]
+	path = third_party/vllm
+	url = https://github.com/kcz358/vllm.git
+	branch = feat/aero-realtime

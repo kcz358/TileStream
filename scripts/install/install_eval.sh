@@ -16,7 +16,7 @@
 #
 # Environment overrides:
 #   TILESTREAM_EVAL_VENV            venv path (default: <repo>/.venv-eval)
-#   TILESTREAM_VLLM_DIR             TileStream vLLM checkout (default: <repo>/../vllm)
+#   TILESTREAM_VLLM_DIR             TileStream vLLM checkout (default: <repo>/third_party/vllm if present, else <repo>/../vllm)
 #   VLLM_PRECOMPILED_WHEEL_COMMIT  base commit with a precompiled wheel
 #   VLLM_PRECOMPILED_WHEEL_VARIANT cu129 | cu130 (default: cu129)
 # ---------------------------------------------------------------------------
@@ -26,7 +26,13 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 
 TILESTREAM_EVAL_VENV="${TILESTREAM_EVAL_VENV:-${REPO_ROOT}/.venv-eval}"
-TILESTREAM_VLLM_DIR="${TILESTREAM_VLLM_DIR:-$(cd "${REPO_ROOT}/.." && pwd)/vllm}"
+if [[ -z "${TILESTREAM_VLLM_DIR:-}" ]]; then
+    if [[ -f "${REPO_ROOT}/third_party/vllm/setup.py" ]]; then
+        TILESTREAM_VLLM_DIR="${REPO_ROOT}/third_party/vllm"
+    else
+        TILESTREAM_VLLM_DIR="$(cd "${REPO_ROOT}/.." && pwd)/vllm"
+    fi
+fi
 
 # Base commit of the fork that has an official precompiled wheel. The fork HEAD
 # is a feature commit the nightly builder never saw, so the precompiled install

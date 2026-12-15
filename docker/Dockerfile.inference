@@ -95,7 +95,7 @@ ARG TILESTREAM_REF=tilestream-v0.1.0
 LABEL io.tilestream.revision=${TILESTREAM_REF}
 WORKDIR /scratch/tilestream
 RUN curl -fL --retry 3 \
-        "https://codeload.github.com/kcz358/aero-realtime-codec/tar.gz/refs/tags/${TILESTREAM_REF}" \
+        "https://codeload.github.com/kcz358/TileStream/tar.gz/refs/tags/${TILESTREAM_REF}" \
         -o /tmp/tilestream-source.tar.gz \
     && tar -xzf /tmp/tilestream-source.tar.gz --strip-components=1 -C /scratch/tilestream
 COPY docker/wheels/fpsbench-1.0.0-py3-none-any.whl /wheels/

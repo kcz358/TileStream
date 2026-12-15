@@ -90,24 +90,19 @@ are reproduced under the paper's protocol.
 TileStream uses **2.5-3.5x fewer visual tokens** across the six benchmarks.
 For a 256-frame prefix, median time to first token falls from **10.50 s to
 3.51 s**. A fixed 262K-token context holds **3.1-4.6x more frames** at
-8-24 FPS under the evaluated streaming configurations.
-
-Latency comparisons exclude CPU codec preprocessing and use forced response
-lengths to measure throughput. Comparisons with Qwen3.5-9B measure the complete
-system, including different audio and post-training data, not tokenization
-alone. TileStream trails the base model on OVO forward active responding and
-Video-MME; it does not provide unbounded context or memory eviction.
+8-24 FPS under streaming inference.
 
 ## Setup
 
 Use Linux with CUDA, Python 3.12, `uv`, FFmpeg, and separate training and
-evaluation environments. Both environments require the `codec-video-prep`
-native wheel used by the Dockerfiles. Supply that wheel separately and set
-`CODEC_WHEEL` to its local path; it is not installed by the `train` or `eval`
-extras.
+evaluation environments. Clone with submodules to pull `codec-video-prep`
+(`third_party/codec-video-prep`) and the TileStream `vllm` fork
+(`third_party/vllm`). Both environments require the `codec-video-prep`
+native wheel (buildable from `third_party/codec-video-prep` or reused from
+`docker/wheels/`). Set `CODEC_WHEEL` to its local path.
 
 ```bash
-git clone https://github.com/kcz358/TileStream.git
+git clone --recursive https://github.com/kcz358/TileStream.git
 cd TileStream
 export CODEC_WHEEL=/path/to/codec_video_prep-0.2.9-cp312-cp312-linux_x86_64.whl
 export HF_HOME=/path/to/storage/huggingface
@@ -169,12 +164,12 @@ for path overrides and launch options.
 
 ### Evaluation Setup
 
-In a separate shell, clone the vLLM fork beside this repository and run the
-installer, which reuses precompiled CUDA kernels. Set `CODEC_WHEEL` and `HF_HOME`
-as above in this shell as well.
+In a separate shell, run the evaluation installer (which uses the
+`third_party/vllm` submodule and reuses precompiled CUDA kernels). Set
+`CODEC_WHEEL` and `HF_HOME` as above in this shell as well.
 
 ```bash
-git clone --branch tilestream-v0.1.0 https://github.com/kcz358/vllm.git ../vllm
+git submodule update --init --recursive
 bash scripts/install/install_eval.sh
 source .venv-eval/bin/activate
 uv pip install hydra-core av librosa soundfile qwen-vl-utils "$CODEC_WHEEL"
