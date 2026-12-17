@@ -3,6 +3,7 @@
 <h3 align="center">A Codec-Guided Omni Model for Offline and Streaming Video Understanding</h3>
 
 <p align="center">
+  <a href="https://arxiv.org/abs/2612.24502"><img src="https://img.shields.io/badge/arXiv-2612.24502-b31b1b?logo=arxiv&logoColor=white" alt="arXiv"></a>
   <a href="https://kcz358.github.io/TileStream/"><img src="https://img.shields.io/badge/Project-Website-087f72" alt="Project Website"></a>
   <a href="https://github.com/kcz358/TileStream"><img src="https://img.shields.io/badge/Code-GitHub-181717?logo=github" alt="Code"></a>
   <a href="https://huggingface.co/kcz358/TileStream-9B"><img src="https://img.shields.io/badge/Model-TileStream--9B-e9b949" alt="Model"></a>
@@ -317,10 +318,13 @@ data-parallel launchers, and baseline backends.
 ## Citation
 
 ```bibtex
-@misc{zhang2026tilestream,
+@misc{zhang2026tilestreamcodecguidedomnimodel,
   title={TileStream: A Codec-Guided Omni Model for Offline and Streaming Video Understanding},
   author={Kaichen Zhang and Wei Liu and Wei Huang and Peixian Chen and Weibo Gu and Xing Sun and Xiaojuan Qi},
   year={2026},
-  note={Preprint}
+  eprint={2612.24502},
+  archivePrefix={arXiv},
+  primaryClass={cs.CV},
+  url={https://arxiv.org/abs/2612.24502}
 }
 ```
