@@ -21,6 +21,12 @@ from lmms_engine.mapping_func import (
     register_model,
 )
 
+from .models.causal_audio import (
+    CausalAeroRealtimeConfig,
+    CausalAeroRealtimeDataProcessor,
+    CausalAeroRealtimeForConditionalGeneration,
+    apply_causal_audio_patches,
+)
 from .models.tilestream import (
     TileStreamConfig, TileStreamForConditionalGeneration, TileStreamProcessor,
 )
@@ -29,23 +35,30 @@ _REGISTERED = False
 
 
 def register_model_and_config() -> None:
-    """Register the stream model with HF Auto classes (idempotent)."""
+    """Register TileStream and causal-audio AeroRealtime with HF Auto classes (idempotent)."""
     from transformers import AutoConfig, AutoModelForCausalLM, AutoProcessor
+    # Import upstream aero_realtime first so its module-level registration runs
+    # before TileStream overrides AutoConfig with CausalAeroRealtimeConfig.
+    import lmms_engine.models.aero_realtime as _upstream_aero  # noqa: F401
+    from lmms_engine.models.aero_realtime import AeroRealtimeProcessor
 
-    try:
-        AutoConfig.register(TileStreamConfig.model_type, TileStreamConfig, exist_ok=True)
-        AutoModelForCausalLM.register(TileStreamConfig, TileStreamForConditionalGeneration, exist_ok=True)
-        AutoProcessor.register(TileStreamConfig, TileStreamProcessor, exist_ok=True)
-    except Exception:
-        # ``register`` with exist_ok handles repeats; never fail the import.
-        pass
+    AutoConfig.register(CausalAeroRealtimeConfig.model_type, CausalAeroRealtimeConfig, exist_ok=True)
+    AutoModelForCausalLM.register(
+        CausalAeroRealtimeConfig, CausalAeroRealtimeForConditionalGeneration, exist_ok=True
+    )
+    AutoProcessor.register(CausalAeroRealtimeConfig, AeroRealtimeProcessor, exist_ok=True)
+    AutoConfig.register(TileStreamConfig.model_type, TileStreamConfig, exist_ok=True)
+    AutoModelForCausalLM.register(TileStreamConfig, TileStreamForConditionalGeneration, exist_ok=True)
+    AutoProcessor.register(TileStreamConfig, TileStreamProcessor, exist_ok=True)
 
 
 def register_dataset_and_processor() -> None:
     """Import the dataset/processor modules so their decorators run."""
+    import lmms_engine.datasets.processor.aero_realtime_processor as _upstream_proc  # noqa: F401
     from .dataset.tilestream import iterable as _stream_iterable
     from .dataset.tilestream import processor as _stream_processor
 
+    DATAPROCESSOR_MAPPING["aero_realtime"] = CausalAeroRealtimeDataProcessor
     DATASET_MAPPING.setdefault("tilestream_iterable", _stream_iterable.TileStreamIterableDataset)
     DATAPROCESSOR_MAPPING.setdefault("tilestream", _stream_processor.TileStreamDataProcessor)
 
@@ -73,8 +86,10 @@ def register_merger() -> None:
 
 
 def register_patches() -> None:
-    """Register stream Liger/RMPad bindings."""
+    """Register stream Liger/RMPad bindings and causal audio patches."""
     from .models.tilestream import monkey_patch as _monkey_patch  # noqa: F401
+
+    apply_causal_audio_patches()
 
 
 def register_all() -> None:

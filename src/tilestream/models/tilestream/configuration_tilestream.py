@@ -1,9 +1,9 @@
 from typing import Any
 
-from lmms_engine.models.aero_realtime.configuration_aero_realtime import AeroRealtimeConfig
+from ..causal_audio import CausalAeroRealtimeConfig
 
 
-class TileStreamConfig(AeroRealtimeConfig):
+class TileStreamConfig(CausalAeroRealtimeConfig):
     model_type = "tilestream"
 
     def __init__(
