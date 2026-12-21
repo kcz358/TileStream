@@ -15,11 +15,10 @@ description = "TileStream codec-aware streaming multimodal model"
 readme = "README.md"
 classifiers = [
     "Programming Language :: Python :: 3",
-    "License :: OSI Approved :: MIT License",
     "Operating System :: OS Independent",
 ]
 requires-python = ">=3.8"
-license = { text = "MIT" }
+license = { file = "LICENSE" }
 # No mandatory runtime dependencies: the training stack and the evaluation
 # stack are split into the `train` and `eval` extras so that either can be
 # installed on its own without pulling the other.
