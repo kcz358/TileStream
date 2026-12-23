@@ -58,6 +58,7 @@ def _build_model(config: dict[str, Any]):
         extra = {
             "max_tokens": config.get("max_tokens", 128),
             "frame_limit": config.get("frame_limit", 128),
+            "forbid_initial_rt_pad": config.get("forbid_initial_rt_pad", True),
         }
     elif name == "qwen_vllm":
         from tilestream.eval.models.qwen_vllm import QwenVLLMModel

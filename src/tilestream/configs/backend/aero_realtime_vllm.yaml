@@ -14,6 +14,7 @@ limit_mm_per_prompt:
   image: 0
 max_tokens: 128
 frame_limit: 128
+forbid_initial_rt_pad: true
 temperature: 0.0
 codec:
   mode: full

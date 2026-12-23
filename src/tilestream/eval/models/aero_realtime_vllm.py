@@ -22,9 +22,16 @@ from tilestream.eval.models.qwen_vllm import (
 class AeroRealtimeVLLMModel(QwenVLLMModel):
     """Audio-clocked Aero inference using vLLM's training-aligned QA tail."""
 
-    def __init__(self, *, frame_limit: int = 128, **kwargs: Any) -> None:
+    def __init__(
+        self,
+        *,
+        frame_limit: int = 128,
+        forbid_initial_rt_pad: bool = True,
+        **kwargs: Any,
+    ) -> None:
         super().__init__(**kwargs)
         self._frame_limit = frame_limit
+        self._forbid_initial_rt_pad = bool(forbid_initial_rt_pad)
 
     @property
     def enable_audio(self) -> bool:
@@ -123,6 +130,7 @@ class AeroRealtimeVLLMModel(QwenVLLMModel):
                 }
                 seen_content = False
                 trailing_rt_pad = 0
+                phase["forbid_rt_pad"] = self._forbid_initial_rt_pad
                 for index in range(self._max_tokens):
                     yield {
                         "audio": silence,
@@ -138,11 +146,13 @@ class AeroRealtimeVLLMModel(QwenVLLMModel):
                         break
                     if any(tid not in rt_special_ids for tid in token_ids):
                         seen_content = True
+                        phase["forbid_rt_pad"] = False
                         trailing_rt_pad = 0
                     elif seen_content and all(tid == rt_pad_id for tid in token_ids):
                         trailing_rt_pad += 1
                         if trailing_rt_pad >= 2:
                             break
+                phase["forbid_rt_pad"] = False
                 output.texts[second] = self._tokenizer.decode(
                     output.tokens[second],
                     skip_special_tokens=True,
@@ -152,13 +162,13 @@ class AeroRealtimeVLLMModel(QwenVLLMModel):
             ):
                 return
 
-    async def _drive_sample(self, sample, output, params):
+    async def _drive_sample(self, sample, output, params, params_no_pad=None):
         from vllm.engine.protocol import StreamingInput
         from vllm.inputs import TokensPrompt
 
         feedback: asyncio.Queue[list[int]] = asyncio.Queue()
         completed: asyncio.Queue[list[int]] = asyncio.Queue()
-        phase = {"prefill": True}
+        phase = {"prefill": True, "forbid_rt_pad": False}
 
         async def inputs():
             prefill_ids, prefill_audio, prefill_video = [], [], []
@@ -190,7 +200,12 @@ class AeroRealtimeVLLMModel(QwenVLLMModel):
                         },
                     )
                     prefill_ids, prefill_audio, prefill_video = [], [], []
-                yield StreamingInput(prompt=prompt)
+                sp = (
+                    params_no_pad
+                    if phase["forbid_rt_pad"] and params_no_pad is not None
+                    else params
+                )
+                yield StreamingInput(prompt=prompt, sampling_params=sp)
 
         async for result in self._engine.generate(
             inputs(), params, f"aero-realtime-{uuid.uuid4()}"
@@ -211,9 +226,19 @@ class AeroRealtimeVLLMModel(QwenVLLMModel):
             skip_clone=True,
             **self._sampling,
         )
+        params_no_pad = None
+        if self._forbid_initial_rt_pad:
+            logit_bias = dict(self._sampling.get("logit_bias") or {})
+            logit_bias[self._hf_config.rt_pad_token_index] = -100.0
+            logit_bias[self._hf_config.rt_end_token_index] = -100.0
+            params_no_pad = SamplingParams(
+                max_tokens=1,
+                output_kind=RequestOutputKind.DELTA,
+                **{**self._sampling, "logit_bias": logit_bias},
+            )
         await asyncio.gather(
             *(
-                self._drive_sample(sample, output, params)
+                self._drive_sample(sample, output, params, params_no_pad)
                 for sample, output in zip(samples, outputs, strict=True)
             )
         )
