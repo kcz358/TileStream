@@ -114,6 +114,15 @@ class AeroRealtimeVLLMModel(QwenVLLMModel):
             text = sample.text_at(second, dict(output.texts))
             if second >= sample.start_second and text:
                 phase["prefill"] = False
+                rt_pad_id = self._hf_config.rt_pad_token_index
+                rt_special_ids = {
+                    rt_pad_id,
+                    self._hf_config.rt_start_token_index,
+                    self._hf_config.rt_speak_token_index,
+                    self._hf_config.rt_end_token_index,
+                }
+                seen_content = False
+                trailing_rt_pad = 0
                 for index in range(self._max_tokens):
                     yield {
                         "audio": silence,
@@ -127,6 +136,13 @@ class AeroRealtimeVLLMModel(QwenVLLMModel):
                         or self._hf_config.rt_end_token_index in token_ids
                     ):
                         break
+                    if any(tid not in rt_special_ids for tid in token_ids):
+                        seen_content = True
+                        trailing_rt_pad = 0
+                    elif seen_content and all(tid == rt_pad_id for tid in token_ids):
+                        trailing_rt_pad += 1
+                        if trailing_rt_pad >= 2:
+                            break
                 output.texts[second] = self._tokenizer.decode(
                     output.tokens[second],
                     skip_special_tokens=True,
